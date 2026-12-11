@@ -198,6 +198,141 @@ static int CurrentPage(u8* hero, int* pages)
     return (g >= 1 && g <= *pages) ? g - 1 : 0;
 }
 
+// ---------------------------------------------------------------- page label: the game's own text controls
+// Dialogs.rc gives the magic inventory two empty CTEXTs, IDC_LABEL1 (page number) and IDC_LEVELTEX_AREA (how to
+// turn the page), placed by GameInterface(X).dat in the style of the "Boosters" label (style 145) in the brown
+// area under the centre spell. Their text is set here the way the hero screen sets the magic school name
+// (0x60B9B4): find the control by id through the dialog window ([dlg+4] vt+0x124), make a game string
+// (0x798980) and hand it to the control (vt+0x124).
+enum : DWORD {
+    ID_PAGELABEL = 2041,         // IDC_LABEL1
+    ID_PAGEHINT = 1489,          // IDC_LEVELTEX_AREA
+    ID_BOOSTERS = 1222,          // IDC_MAGIC_BOOSTERS (a CTEXT of the same class)
+    ID_SCHOOLNAME = 1178,        // IDC_MAGICSCHOOL_NAME (the game's own SetText target)
+    ID_BOOSTER0 = 2780, ID_BOOSTER4 = 2784, ID_CENTRESPELL = 2821,
+    F_MAKESTRING = 0x798980,     // stdcall (String* out, const char* text)
+    RDATA_LO = 0x975000, RDATA_HI = 0xA27000,
+};
+
+static bool IsGameVtable(const void* p)
+{
+    if (!p || IsBadReadPtr(p, 4)) return false;
+    DWORD vt = *(const DWORD*)p;
+    return vt >= RDATA_LO && vt < RDATA_HI;
+}
+
+static u8* FindById(u8* dlg, int id)
+{
+    u8* win = *(u8**)(dlg + 4);
+    if (!IsGameVtable(win)) return 0;
+    u8* c;
+    __asm {
+        mov ecx, win
+        mov eax, [ecx]
+        push id
+        call dword ptr [eax + 0x124]
+        mov c, eax
+    }
+    return IsGameVtable(c) ? c : 0;
+}
+
+static bool SetGameText(u8* ctrl, const char* text)
+{
+    u8* str = 0;
+    u8** pstr = &str;
+    __asm {
+        push text
+        push pstr
+        mov eax, F_MAKESTRING
+        call eax
+    }
+    if (!str) return false;
+    __asm {
+        mov ecx, ctrl
+        mov eax, [ecx]
+        push pstr
+        call dword ptr [eax + 0x124]
+    }
+    if (*(int*)(str + 4) > 1) --*(int*)(str + 4);    // drop ours; the control keeps its own reference
+    return true;
+}
+
+static int CurrentPage(u8* hero, int* pages);
+static u8* g_lblDlg;
+static u8 *g_lblCtrl, *g_hintCtrl;
+static int g_lblPage = -1, g_lblPages = -1, g_hintPadShown = -1;
+static bool g_nativeLabel;           // the game draws the page label: the overlay does not
+
+static void LogRect(const char* what, u8* c)
+{
+    if (!c) {
+        Log("  %s: not found", what);
+        return;
+    }
+    RECT r = *(RECT*)(c + 0x20);
+    Log("  %s: %p vtable %08lx rect (%ld,%ld)-(%ld,%ld)", what, c, *(DWORD*)c, r.left, r.top, r.right, r.bottom);
+}
+
+static void NativeLabels(u8* dlg)
+{
+    if (!g_pagesOn || !g_showPage || *(int*)(dlg + 0x150) != 2) return;
+    u8* boosters = FindById(dlg, ID_BOOSTERS);
+    if (!boosters) return;                       // magic tab not built yet
+    u8* page = FindById(dlg, ID_PAGELABEL);
+    u8* hint = FindById(dlg, ID_PAGEHINT);
+    if (g_lblDlg != dlg) {
+        g_lblDlg = dlg;
+        g_lblCtrl = g_hintCtrl = 0;
+        Log("magic tab %p: window %p vtable %08lx", dlg, *(u8**)(dlg + 4), **(DWORD**)(dlg + 4));
+        LogRect("Boosters label", boosters);
+        LogRect("school name", FindById(dlg, ID_SCHOOLNAME));
+        LogRect("booster 1", FindById(dlg, ID_BOOSTER0));
+        LogRect("booster 5", FindById(dlg, ID_BOOSTER4));
+        LogRect("centre spell", FindById(dlg, ID_CENTRESPELL));
+        LogRect("page label", page);
+        LogRect("page hint", hint);
+        LogRect("spell slots", FindMagicControl(dlg));
+    }
+    DWORD vt = *(DWORD*)boosters;
+    if (page && *(DWORD*)page != vt) page = 0;   // only a text control of the same class as "Boosters"
+    if (hint && *(DWORD*)hint != vt) hint = 0;
+    g_nativeLabel = page != 0;
+    if (*(int*)G_NETGAME) return;
+    u8* hero = GetHero();
+    if (!hero) return;
+    int pages, p = CurrentPage(hero, &pages);
+    if (pages < g_pages) pages = g_pages;        // list not grown yet (no flip in this save): page 1 of Pages
+    if (page && (page != g_lblCtrl || p != g_lblPage || pages != g_lblPages)) {
+        char s[48];
+        sprintf(s, "Page %d / %d", p + 1, pages);
+        if (SetGameText(page, s)) {
+            g_lblCtrl = page;
+            g_lblPage = p;
+            g_lblPages = pages;
+        }
+    }
+    int pad = (*(int*)G_PADUI1 && *(int*)G_PADUI2) ? 1 : 0;
+    if (hint && (hint != g_hintCtrl || pad != g_hintPadShown)) {
+        if (SetGameText(hint, pad ? "D-pad: turn page" : "Arrow keys: turn page")) {
+            g_hintCtrl = hint;
+            g_hintPadShown = pad;
+        }
+    }
+}
+
+static void SafeNativeLabels(u8* dlg)
+{
+    static bool broken;
+    if (broken) return;
+    __try {
+        NativeLabels(dlg);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        broken = true;
+        g_nativeLabel = false;
+        Log("page label stopped after an exception (code %08lx)", GetExceptionCode());
+    }
+}
+
 static int Flip(u8* dlg, int dir)
 {
     if (*(int*)G_NETGAME) return 0;                    // single player only (peers would get a 75-slot hero)
@@ -234,6 +369,7 @@ static int Flip(u8* dlg, int dir)
     DlgSound(dlg, SND_CARD);
     g_flipDir = dir;
     InterlockedExchange(&g_flipPending, 1);
+    SafeNativeLabels(dlg);
     return 1;
 }
 
@@ -323,7 +459,9 @@ static int __fastcall HkHeroWndProc(u8* self, void*, int msg, int wp, int lp)
     if (g_heroDlg != self) Log("hero screen open (%p)", self);
     g_heroDlg = self;
     g_heroSeen = GetTickCount();
-    return g_heroWndProc(self, 0, msg, wp, lp);
+    int r = g_heroWndProc(self, 0, msg, wp, lp);
+    if (g_heroDlg == self) SafeNativeLabels(self);   // not after the message closed the screen
+    return r;
 }
 
 static void* __fastcall HkHeroDtor(u8* self, void*, int flags)
@@ -506,7 +644,19 @@ static u8* TopDialog()
 static bool FindPanel(u8** pdlg, u8** pctrl, RECT* rc)
 {
     u8* d = g_heroDlg;
-    if (!d || *(DWORD*)d != VT_HERODLG || *(int*)(d + 0x150) != 2) return false;
+    if (!d) return false;
+    if (*(DWORD*)d != VT_HERODLG || *(int*)(d + 0x150) != 2) {
+        static u8* logged;
+        static int loggedTab = -1;
+        if (*(DWORD*)d != VT_HERODLG && logged != d) {
+            logged = d;
+            Log("present: hero screen %p has vtable %08lx", d, *(DWORD*)d);
+        } else if (*(DWORD*)d == VT_HERODLG && loggedTab != *(int*)(d + 0x150)) {
+            loggedTab = *(int*)(d + 0x150);
+            Log("present: hero screen on tab %d", loggedTab);
+        }
+        return false;
+    }
     u8* c = FindMagicControl(d);
     if (!c) {
         static u8* logged;
@@ -574,7 +724,14 @@ static void Frame(IDirect3DDevice9* dev)
         return;
     }
     IDirect3DSurface9* bb = 0;
-    if (FAILED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb) return;
+    if (FAILED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb) {
+        static bool logged;
+        if (!logged) {
+            logged = true;
+            Log("present: no back buffer");
+        }
+        return;
+    }
     D3DSURFACE_DESC bd;
     bb->GetDesc(&bd);
     if (!g_loggedPanel) {
@@ -637,7 +794,7 @@ static void Frame(IDirect3DDevice9* dev)
         }
     }
 
-    bool label = g_showPage && pages >= 2 && rectOk;
+    bool label = g_showPage && !g_nativeLabel && pages >= 2 && rectOk;   // fallback when the game's text controls are missing
     if (label && (page != g_labelPage || pages != g_labelPages || g_labelPx != h / 22)) {
         if (g_label) g_label->Release();
         wchar_t s[64];
@@ -718,6 +875,11 @@ static void SafeFrame(IDirect3DDevice9* dev)
 
 static HRESULT STDMETHODCALLTYPE HkPresent(IDirect3DDevice9* dev, const RECT* a, const RECT* b, HWND w, const RGNDATA* r)
 {
+    static bool seen;
+    if (!seen) {
+        seen = true;
+        Log("present: overlay drawing active");
+    }
     if (!g_broken) SafeFrame(dev);
     return g_present(dev, a, b, w, r);
 }

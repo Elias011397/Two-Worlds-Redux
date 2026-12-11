@@ -1,0 +1,3 @@
+# Strings the mod adds to the game (built into Language\TWRedux.lan in TWR4Slot.wd with tools/make_lan.py).
+# The label above/below the booster row (the game's own reads "Boosters:").
+translateTWRBoosters = Boosters

@@ -37,3 +37,18 @@ UI / input (second pass):
  Sound: no page sound in XACT Sounds.xsb. Card equip sound: push 0x24 (INTERFACE_ActionMagicCard; 0x17 = StartAction...);
    push heroDlg; call 0x5f1430 (stdcall). Or custom wave: mov ecx,1; call 0x6c7690; mov ecx,eax; call 0x71a2c0 (scroll list).
  Hero dialog pauses single player while open (0x4396b0).
+
+== Page label with the game's own text (2026-12-11) ==
+Why the GDI overlay label never showed is still open (no "panel:" line); the label now uses the game's controls.
+GameInterface(X).dat: per dialog a section (IDD, -1, 4 x 0, count, count x {id, style, dx, dy}). In IDD_ITEMS_MAGICINVENTORY
+(15633) the booster row (2780..2784, style 196), its count labels (2880..2884) and IDC_MAGIC_BOOSTERS (1222, style 145)
+have dx = -326: that is what moves them from under the book onto the scroll at the left (hero 78..314). No code does it.
+The magic-tab "extra" rect (IDC_ITEMS_MAGICINVENTORY_EXTRA, 0x5EEA10 -> subdialog +0x2C..+0x38) only widens the dialog's
+bounds (union at 0x5F0F20).
+Find a control by id: win = [dlg+4]; win->vt[0x124](id) (thiscall, ret 4) -> control, rect at +0x20..+0x2C.
+Set a text control's text (as 0x60B9B4 does for IDC_MAGICSCHOOL_NAME): 0x798980 stdcall(String* out, const char*)
+(= [0xA4ADB8]); ctrl->vt[0x124](String*) ; String object: u8 kind, int refcount at +4 (kind 0 freed by 0x7C51A0).
+Translation files: the exe loads every "Language\*.lan" (string at 0x5E42AC), mod archives included.
+Mod: IDC_MAGIC_BOOSTERS -> "translateTWRBoosters" (Language\TWRedux.lan "Boosters"), rc y 384 -> 512 (under the scroll);
+IDC_LABEL1 (2041, page) and IDC_LEVELTEX_AREA (1489, hint) added as CTEXT "" at rc y 341/365 with dat records
+{id, 145, -348, 0} (hero x 56..292, centred under the centre spell, y 493..541). Both ids are unused by the exe.
