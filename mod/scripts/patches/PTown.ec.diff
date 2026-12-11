@@ -1,0 +1,149 @@
+--- a/PTown.ec	2026-12-11 04:14:54.699243000 -0500
++++ b/PTown.ec	2026-12-11 04:14:54.843912000 -0500
+@@ -81,6 +81,8 @@
+     string g75[];
+     string g76[];
+ 
++    #include "TWRConfig.ech"
++
+     function int sub_0(int a1);
+     function int sub_39(int a1, int a2);
+     function int sub_74(int a1, int a2);
+@@ -402,6 +404,10 @@
+         int loc3;
+         unit loc4;
+         int loc5;
++        unit twrHero;
++        int twrN;
++        int twrT;
++        mission twrMission;
+         if (!(g13)) {
+             return state_1,30;
+         }
+@@ -414,6 +420,32 @@
+                 if ((loc4.GetMission().GetMissionNum()) == GetMissionNum()) {
+                     loc5 = 1;
+                 }
++                // TWR (respawn mod): ForgiveOnDeath - every town forgives the hero after a resurrection.
++                // The hero's "Ress" counter (resurrections, kept by the hero control script) is compared
++                // with the value this town saw last (+1, so 0 means "not seen yet").
++                if (loc1 == 0) {
++                    twrMission = GetCampaign().GetMission(GetMissionNum());
++                    twrN = 0;
++                    loc4.GetAttribute("Ress", twrN);
++                    twrT = 0;
++                    twrMission.GetAttribute("TWRD", twrT);
++                    if (twrT != twrN + 1) {
++                        twrMission.SetAttribute("TWRD", twrN + 1);
++                        if (twrT > 0 && twrN + 1 > twrT && (GetCampaign().IsPartyEnemy(g16, 0) || g43[0] || g44[0] > 0)) {
++                            if (TWR_Feature("ForgiveOnDeath", TWR_DEF_FORGIVE_ON_DEATH)) {
++                                sub_30736(0);
++                                sub_30798(0);
++                                sub_29966(0);
++                                twrT = 0;
++                                loc4.GetAttribute("TWRD_SAID", twrT);
++                                if (twrT != twrN) {
++                                    loc4.SetAttribute("TWRD_SAID", twrN);
++                                    TWR_Say("In death your debts are paid. The towns forgive your crimes.");
++                                }
++                            }
++                        }
++                    }
++                }
+                 sub_42938(loc4);
+             }
+             loc1++;
+@@ -421,6 +453,27 @@
+         if (!(loc5)) {
+             return state_1,5 * 30;
+         }
++        // TWR (respawn mod): one-time pardon in the town the hero is in. Checked every 2 seconds, also
++        // right after a save is loaded: when "Pardon" in Mods\TWRespawn.ini differs from the number used
++        // last time, the town drops all charges (same as TownForgive) and everyone stops attacking.
++        twrHero = sub_4259(0);
++        twrT = 0;
++        twrHero.GetAttribute("TWRP_T", twrT);
++        if (GetCampaign().GetGameTick() >= twrT || GetCampaign().GetGameTick() + 60 < twrT) {
++            twrHero.SetAttribute("TWRP_T", GetCampaign().GetGameTick() + 60);
++            twrN = TWR_Value("Pardon", 0);
++            twrT = 0;
++            twrHero.GetAttribute("TWRP", twrT);
++            if (twrN != twrT) {
++                twrHero.SetAttribute("TWRP", twrN);
++                if (twrN != 0 && TWR_Value("Enabled", TWR_DEF_ENABLED)) {
++                    sub_30736(0);
++                    sub_30798(0);
++                    sub_29966(0);
++                    TWR_Say("You have been pardoned. This town forgives your crimes.");
++                }
++            }
++        }
+         sub_29759();
+         sub_30851();
+         sub_37638();
+@@ -579,9 +632,37 @@
+ 
+     event OnLoadLevel(mission m, int n)
+     {
++        string twrKey;
++        string twrText;
++        int twrStamp;
++        int twrLeft;
++        int twrForgive;
++        twrForgive = 0;
+         if (m.GetMissionNum() == GetMissionNum()) {
+             g14 = 1;
+-            if (GetCampaign().IsPartyEnemy(g16, 0) || g43[0]) {
++            // TWR (respawn mod): TownForgiveMinutes of play after the last crime here (Mods\TWRespawn.ini),
++            // the town forgives completely: neutral, not banished, no crime points. Otherwise, or with
++            // TownForgive = 0, the v1.6 rule below applies (neutral again, but 50 crime points).
++            if (GetCampaign().IsPartyEnemy(g16, 0) || g43[0] || g44[0] > 0) {
++                twrKey.Format("TWRC_%d", GetMissionNum());
++                twrStamp = 0;
++                sub_4259(0).GetAttribute(twrKey, twrStamp);
++                if (TWR_Feature("TownForgive", TWR_DEF_TOWN_FORGIVE)) {
++                    twrLeft = TWR_Ticks("TownForgiveMinutes", TWR_DEF_TOWN_MINUTES) - (GetCampaign().GetGameTick() - twrStamp);
++                    if (twrLeft <= 0) {
++                        twrForgive = 1;
++                    } else {
++                        twrText.Format("TW Respawn: this town forgives you in %d min", (twrLeft + TWR_TICKS_PER_MINUTE - 1) / TWR_TICKS_PER_MINUTE);
++                        TWR_Debug(twrText);
++                    }
++                }
++            }
++            if (twrForgive) {
++                sub_30736(0);
++                sub_30798(0);
++                sub_29966(0);
++                TWR_Say("This town has forgiven your past crimes.");
++            } else if (GetCampaign().IsPartyEnemy(g16, 0) || g43[0]) {
+                 sub_30736(0);
+                 sub_30798(0);
+                 g44[0] = 50;
+@@ -3621,9 +3702,13 @@
+ 
+     function void sub_29843(int a1, int a2)
+     {
++        string twrKey;
+         if (a2) {
+             sub_29456(a1, "translateGuardsInformed");
+             sub_29084(a1);
++            // TWR (respawn mod): remember when this hero last committed a crime in this town
++            twrKey.Format("TWRC_%d", GetMissionNum());
++            sub_4259(a1).SetAttribute(twrKey, GetCampaign().GetGameTick() + 1);
+         }
+         g44[a1] = g44[a1] + a2;
+         if (g45[a1] < a2) {
+@@ -3710,8 +3795,12 @@
+ 
+     function void sub_30758(int a1)
+     {
++        string twrKey;
+         GetCampaign().SetPartyEnemy(g16, 0 + a1);
+         sub_29966(a1);
++        // TWR (respawn mod): turning the town hostile counts as the latest crime
++        twrKey.Format("TWRC_%d", GetMissionNum());
++        sub_4259(a1).SetAttribute(twrKey, GetCampaign().GetGameTick() + 1);
+     }
+ 
+     function void sub_30798(int a1)

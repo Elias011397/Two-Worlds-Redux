@@ -1,0 +1,126 @@
+--- a/TwoWorldsEnemies.ec	2026-12-11 04:14:55.077578500 -0500
++++ b/TwoWorldsEnemies.ec	2026-12-11 04:14:55.102383000 -0500
+@@ -24,6 +24,8 @@
+     int g18;
+     int g19;
+ 
++    #include "TWRConfig.ech"
++
+     function int sub_0(int a1, int a2);
+     function int sub_35(int a1, int a2);
+     function string sub_70(int a1, int a2, int a3, int a4);
+@@ -72,6 +74,8 @@
+     function void sub_45434(mission a1, int a2);
+     function void sub_45716(mission a1);
+     function void sub_46353(unit a1);
++
++    #include "TWRSpawn.ech"
+     event OnLoadLevel(mission m, int n)
+     {
+         if (!(n)) {
+@@ -129,6 +133,9 @@
+                 sub_45716(loc2);
+                 if (!(sub_45336(loc2))) {
+                     loc3 |= sub_44995(loc2);
++                } else {
++                    // TWR (respawn mod): random encounters, once the area's own enemies are in place
++                    TWR_RandomSpawnTick(loc2, sub_4043(loc1));
+                 }
+                 loc3 |= sub_11642(sub_4043(loc1).GetMission());
+             }
+@@ -2565,22 +2572,56 @@
+         int loc4;
+         int loc5;
+         int loc6;
++        string twrKey;
++        string twrText;
++        int twrStamp;
++        int twrCfg;
++        int twrOn;
++        int twrDelay;
++        int twrBack;
++        twrCfg = 0;
++        twrBack = 0;
+         loc5 = 0;
+         a1.GetAttribute("EnemiesCreated", loc5);
+         if (loc5 >= 63) {
+             return 0;
+         }
+         loc6 = a1.GetMissionNum();
++        if (loc5 == 0) {
++            a1.SetAttribute("TWRS_ST", GetCampaign().GetGameTick() + 1);
++        }
+         if (loc5 != 1) {
+             loc2 = a1.GetMaxMarkerNum(g12[loc5]);
+             loc1 = 1;
+             for (; loc1 <= loc2;) {
+                 if (a1.GetMarker(g12[loc5], loc1, loc3, loc4)) {
+-                    sub_29922(a1, loc3, loc4, loc6, loc5, g13[loc5], 0, 0, 1, loc1);
++                    // TWR (respawn mod): a group cleared under the mod has a time stamp instead of a
++                    // deleted marker. It comes back EnemyRespawnMinutes of play later (Mods\TWRespawn.ini);
++                    // with EnemyRespawn = 0 it stays gone, as in vanilla. Settings are read only when needed.
++                    twrKey.Format("TWR_%s_%d", g12[loc5], loc1);
++                    twrStamp = 0;
++                    a1.GetAttribute(twrKey, twrStamp);
++                    if (twrStamp > 0 && !(twrCfg)) {
++                        twrCfg = 1;
++                        twrOn = TWR_Feature("EnemyRespawn", TWR_DEF_ENEMY_RESPAWN);
++                        twrDelay = TWR_Ticks("EnemyRespawnMinutes", TWR_DEF_ENEMY_MINUTES);
++                    }
++                    if (twrStamp > 0 && (!(twrOn) || (GetCampaign().GetGameTick() - twrStamp) < twrDelay)) {
++                    } else {
++                        if (twrStamp > 0) {
++                            a1.SetAttribute(twrKey, 0);
++                            twrBack++;
++                        }
++                        sub_29922(a1, loc3, loc4, loc6, loc5, g13[loc5], 0, 0, 1, loc1);
++                    }
+                 }
+                 loc1++;
+             }
+         }
++        if (twrBack > 0) {
++            twrText.Format("TW Respawn: %d cleared group(s) of %s returned", twrBack, g12[loc5]);
++            TWR_Debug(twrText);
++        }
+         loc5++;
+         a1.SetAttribute("EnemiesCreated", loc5);
+         return 1;
+@@ -2671,6 +2712,10 @@
+         int loc7;
+         int loc8;
+         int loc9;
++        string twrKey;
++        string twrKeyG;
++        int twrStamp;
++        int twrNow;
+         a1.GetAttribute("EnemyClass", loc7);
+         if (loc7 == 94) {
+         } else {
+@@ -2703,8 +2748,24 @@
+                     loc1++;
+                 }
+                 loc6.ClearSearchUnitsInAreaArray();
+-                loc6.RemoveMarker(loc5, loc4);
+-                sub_10511(loc6, loc7, loc8, loc9);
++                // TWR (respawn mod): with EnemyRespawn on, keep the spawn marker and remember when the
++                // group was cleared; ghost markers are added only the first time, as in vanilla.
++                // With EnemyRespawn off this is the vanilla code: the marker is deleted for good.
++                if (!(TWR_Feature("EnemyRespawn", TWR_DEF_ENEMY_RESPAWN))) {
++                    loc6.RemoveMarker(loc5, loc4);
++                    sub_10511(loc6, loc7, loc8, loc9);
++                    return;
++                }
++                twrKey.Format("TWR_%s_%d", loc5, loc4);
++                twrKeyG.Format("TWRG_%s_%d", loc5, loc4);
++                twrStamp = 0;
++                loc6.GetAttribute(twrKeyG, twrStamp);
++                twrNow = GetCampaign().GetGameTick() + 1;
++                loc6.SetAttribute(twrKey, twrNow);
++                if (!(twrStamp)) {
++                    loc6.SetAttribute(twrKeyG, 1);
++                    sub_10511(loc6, loc7, loc8, loc9);
++                }
+             }
+         }
+     }

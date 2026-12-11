@@ -1,0 +1,25 @@
+4th booster slot per spell - findings (static analysis of TwoWorlds.exe v1.7 Steam, 2026-12-10). Not applied.
+VA -> file offset: .text VA-0x401000+0x400; .rdata 0x975000 -> 0x573E00; .data 0xA27000 -> 0x625600.
+
+Hero data (no change needed): spell slots = growable array at unit+0x5A4 (ptr +0x5A8, count +0x5AC), 3 records
+(push 3; call 0x573d00 at 0x5901d7 and 0x663f8a), record 0x28 bytes: +0x00 card array, +0x14 booster array
+(ptr +0x18, count +0x1C, capacity +0x20). Card stack 0x20 bytes (ID +4, count word +0x10, unique ID +0x14, value +0x1C).
+Saves write count + entries per array (vtable 0x9cc298: load 0x5731b0 / save 0x573230) -> no fixed size; old saves load.
+
+Game-logic limit of 3 boosters (cmp X,3; jge reject) -> 4:
+  0x58fb16 cmp edi,3   (can card go on slot, 0x58fa40; also used by UI 0x60a957/0x60a9df)
+  0x5904b5 cmp ebp,3   (inventory -> slot, 0x5901c0)
+  0x591c19 cmp ecx,3   (move booster between slots, 0x591aa0)
+  0x664009 cmp esi,3   (0x663ee0, from native 0x69fba0, probably AddMagicCard - inferred)
+  Leave alone (spell-slot count): 0x58fa97 0x58fabe 0x590279 0x59029e 0x5902d9; cmp X,2;ja at 0x58fc31 0x591163 0x591aab 0x5929f0 0x5977e3 0x597d20.
+
+UI (dialog IDD_ITEMS_MAGICSLOTS 0x3D12, controls 0xB04+i, labels 0xB18+i; items array [dlg+0x1A0] stride 0xC8, count [dlg+0x1A4]):
+  fill 0x607dd0: 0xC at 0x607e95/eec/efc/f08/f0d/f6d/f7b/fa4/fdd, 0x608027/0b1/131; 0x960 at 0x607e7f/e89/f7e, 0x60801b, 0x608373;
+    booster loop bound cmp eax,0x60 at 0x608354
+  index -> (slot,k) via cmp X,0xC and (X-3)/3 (idiv 3 / mul 0x55555556): 0x6087a0, 0x608d60 (4x), 0x60a8c0, 0x60ad60, 0x656190,
+    0x656200, 0x656270, 0x656e80; other screens 0x60bb10, 0x60bbd0, 0x60ec20, 0x6554a0, 0x658f10
+  (slot,k) -> index lea eax,[edx+ecx*2]; add eax,ecx + cmp edx,2;ja: 0x609570, 0x609880, 0x609e90, 0x60a530, 0x656930
+  drop target 0x60a8c0: lea edx,[esi+esi*2+3] 0x60a96a, imul esi,0x258 0x60a96e, cmp eax,3 0x60a9c0
+Plan: stride 4 (index = 3 + 4*slot + k, 15 controls: 0xC->0xF, 0x960->0xBB8, 0x60->0x80, /3 -> >>2, lea *4), Dialogs.rc:
+renumber booster controls IDC_MAGICSLOT_3..14 + labels, add 3, repack interface. Unknown: whether background art has painted sockets.
+Risks: a missed UI site -> wrong mapping/out of bounds; MP peers need same exe; verify no other cmp 0xC/0x258/0x55555556 users.

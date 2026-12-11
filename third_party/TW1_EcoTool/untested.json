@@ -1,0 +1,170 @@
+{
+  "format": 1,
+  "tests": [
+    {
+      "id": "exported-script-ingame",
+      "since": "0.1.0",
+      "needs_run": true,
+      "title": {
+        "de": "Ein exportiertes Skript aendern, kompilieren und im Spiel benutzen",
+        "en": "Change an exported script, compile it and use it in the game"
+      },
+      "why": {
+        "de": "Gemessen ist: Jede exportierte Quelle ergibt mit compile_all.bat genau die Bytes des Spiels. Ob eine geaenderte und neu kompilierte .eco als Mod im Spiel wirkt, hat noch niemand mit diesem Tool ausprobiert.",
+        "en": "Measured: every exported source gives exactly the game's bytes with compile_all.bat. Whether a changed and recompiled .eco works as a mod in the game has not been tried with this tool yet."
+      },
+      "steps": {
+        "de": [
+          "Im Tool TwoWorldsContainers.eco waehlen und Exportieren klicken.",
+          "Im Exportordner Scripts\\Campaigns\\Missions\\TwoWorldsContainers.ec oeffnen und in OpenContainerObject eine Zeile mit einem festen Gegenstand ergaenzen, zum Beispiel SafeAddObjectToContainer(uContainerObject,\"LOCKPICK\",__LINE__); direkt nach dem Geldstueck.",
+          "compile_all.bat starten. Neben der Quelle entsteht TwoWorldsContainers.eco.",
+          "Diese .eco unter Scripts\\Campaigns\\Missions\\ in eine Mod packen (zum Beispiel mit dem TW1 WD Packer) und die Mod einschalten.",
+          "Ein neues Spiel beginnen und eine Kiste oeffnen, die du noch nie geoeffnet hast."
+        ],
+        "en": [
+          "Select TwoWorldsContainers.eco in the tool and click Export.",
+          "In the export folder open Scripts\\Campaigns\\Missions\\TwoWorldsContainers.ec and add a line with a fixed item in OpenContainerObject, for example SafeAddObjectToContainer(uContainerObject,\"LOCKPICK\",__LINE__); right after the gold.",
+          "Run compile_all.bat. TwoWorldsContainers.eco appears next to the source.",
+          "Pack this .eco under Scripts\\Campaigns\\Missions\\ into a mod (for example with the TW1 WD Packer) and switch the mod on.",
+          "Start a new game and open a chest you never opened before."
+        ]
+      },
+      "expect": {
+        "de": "Die Kiste enthaelt zusaetzlich einen Dietrich, sonst verhaelt sich das Spiel wie immer.",
+        "en": "The chest holds an extra lockpick, otherwise the game behaves as always."
+      }
+    },
+    {
+      "id": "sdk-update-real",
+      "since": "0.1.0",
+      "needs_run": false,
+      "title": {
+        "de": "Ein echtes SDK 1.2 aktualisieren und rueckgaengig machen",
+        "en": "Update a real SDK 1.2 and undo it"
+      },
+      "why": {
+        "de": "Gemessen an einer Kopie von SDK 1.2: 47 Dateien ersetzt, 23 neu, danach ergeben alle 36 Skripte am Ort die Bytes des Spiels, und Rueckgaengig stellt den alten Ordner byte-gleich wieder her. Am echten SDK eines Nutzers ist es noch nicht gelaufen.",
+        "en": "Measured on a copy of SDK 1.2: 47 files replaced, 23 new, afterwards all 36 scripts give the game's bytes in place, and Undo puts the old folder back byte for byte. It has not run on a user's real SDK yet."
+      },
+      "steps": {
+        "de": [
+          "Den Ordner deines SDK 1.2 (meist C:\\TwoWorldsSDK) vorsichtshalber selbst kopieren.",
+          "Im Tool ein SDK 1.3 hinzufuegen (Werkzeuge > SDK-Ordner hinzufuegen), falls es nicht schon gefunden wurde.",
+          "SDK aktualisieren klicken, das SDK 1.2 waehlen, Zeigen, was sich aendert.",
+          "Sichern und schreiben.",
+          "Mit EarthC.bat aus dem SDK ein Skript kompilieren, zum Beispiel TwoWorldsContainers.ec.",
+          "Werkzeuge > SDK-Aktualisierung rueckgaengig, die Sicherung waehlen."
+        ],
+        "en": [
+          "Copy the folder of your SDK 1.2 (usually C:\\TwoWorldsSDK) yourself, to be safe.",
+          "Add an SDK 1.3 in the tool (Tools > Add SDK folder) unless it was found already.",
+          "Click Update SDK, choose the SDK 1.2, Show what changes.",
+          "Back up and write.",
+          "Compile a script with the SDK's EarthC.bat, for example TwoWorldsContainers.ec.",
+          "Tools > Undo an SDK update, choose the backup."
+        ]
+      },
+      "expect": {
+        "de": "Das Skript kompiliert nach dem Aktualisieren; nach Rueckgaengig ist der Ordner wieder wie deine Kopie.",
+        "en": "The script compiles after the update; after Undo the folder is the same as your copy again."
+      }
+    },
+    {
+      "id": "rebuilt-script-ingame",
+      "since": "0.2.0",
+      "needs_run": true,
+      "title": {
+        "de": "Ein nachgebautes Skript aendern und im Spiel benutzen",
+        "en": "Change a rebuilt script and use it in the game"
+      },
+      "why": {
+        "de": "Gemessen ist: Jede nachgebaute Quelle ergibt genau die Bytes des Spiels. Ob ein geaendertes nachgebautes Skript als Mod im Spiel wirkt, hat noch niemand ausprobiert.",
+        "en": "Measured: every rebuilt source gives exactly the game's bytes. Whether a changed rebuilt script works as a mod in the game has not been tried yet."
+      },
+      "steps": {
+        "de": [
+          "Ein nachgebautes Skript waehlen, das dein Spiel wirklich ausfuehrt: PQuests.eco der Mod QuestLimit600 (Einzelspieler) oder MissionTeamCollecting.eco (Mehrspieler, Modus Team Collecting).",
+          "Exportieren und die Quelle unter Scripts\\_TW1_Rebuilt\\ oeffnen.",
+          "Im ersten state eine sichtbare Zeile ergaenzen, zum Beispiel GetCampaign().GetPlayerInterface(0).SetConsoleText(\"Rebuilt!\", 150);",
+          "compile_all.bat starten.",
+          "Die .eco unter ihrem Originalpfad in eine Mod packen, einschalten und das Spiel bzw. die Mehrspielerpartie starten."
+        ],
+        "en": [
+          "Pick a rebuilt script your game really runs: PQuests.eco of the QuestLimit600 mod (single player) or MissionTeamCollecting.eco (multiplayer, mode Team Collecting).",
+          "Export and open the source under Scripts\\_TW1_Rebuilt\\.",
+          "Add a visible line to the first state, for example GetCampaign().GetPlayerInterface(0).SetConsoleText(\"Rebuilt!\", 150);",
+          "Run compile_all.bat.",
+          "Pack the .eco under its original path into a mod, switch it on and start the game or the multiplayer match."
+        ]
+      },
+      "expect": {
+        "de": "Der Text erscheint, sonst verhaelt sich alles wie vorher.",
+        "en": "The text shows up, otherwise everything behaves as before."
+      }
+    },
+    {
+      "id": "v10-script-ingame",
+      "since": "0.3.0",
+      "needs_run": true,
+      "title": {
+        "de": "Ein nachgebautes v1.0-Skript (Cities) im Mehrspieler ausprobieren",
+        "en": "Try a rebuilt v1.0 script (Cities) in multiplayer"
+      },
+      "why": {
+        "de": "Gemessen ist: Cities.ec ergibt mit SDK 1.3 dasselbe Programm wie die Spieldatei, Routine fuer Routine, aber in der Nummerierung von SDK 1.3. Ob das Spiel die neu kompilierte Datei genauso benutzt, hat noch niemand ausprobiert. Cities ist ein Mehrspieler-Skript (Liste der Staedte-Kanaele); ob das Spiel diese Liste ueberhaupt zeigt, ist nicht bekannt.",
+        "en": "Measured: Cities.ec gives the same program as the game file with SDK 1.3, routine by routine, but in SDK 1.3's numbering. Whether the game uses the recompiled file the same way has not been tried. Cities is a multiplayer script (list of the city channels); whether the game shows that list at all is not known."
+      },
+      "steps": {
+        "de": [
+          "Im Tool Cities.eco waehlen (Status Nachgebaut (v1.0)) und Exportieren klicken.",
+          "Decompiled\\Cities.ec nach Scripts\\Network\\Cities.ec im Exportordner kopieren.",
+          "In compile_all.bat einen der pushd/cpp/EarthC/del/popd-Bloecke kopieren, Ordner und Dateiname auf Scripts\\Network und Cities aendern und starten.",
+          "Die entstandene Cities.eco unter Scripts\\Network\\ in eine Mod packen und einschalten.",
+          "Das Mehrspieler-Menue oeffnen und nach der Staedte- oder Kanal-Liste suchen."
+        ],
+        "en": [
+          "Select Cities.eco in the tool (status Rebuilt (v1.0)) and click Export.",
+          "Copy Decompiled\\Cities.ec to Scripts\\Network\\Cities.ec in the export folder.",
+          "In compile_all.bat copy one of the pushd/cpp/EarthC/del/popd blocks, change folder and file name to Scripts\\Network and Cities, and run it.",
+          "Pack the resulting Cities.eco under Scripts\\Network\\ into a mod and switch it on.",
+          "Open the multiplayer menu and look for the city or channel list."
+        ]
+      },
+      "expect": {
+        "de": "Mit und ohne Mod sieht die Liste gleich aus (NetCityTest01 ...), oder das Spiel zeigt sie in beiden Faellen nicht.",
+        "en": "The list looks the same with and without the mod (NetCityTest01 ...), or the game shows it in neither case."
+      }
+    },
+    {
+      "id": "drop-files",
+      "since": "0.4.0",
+      "needs_run": false,
+      "title": {
+        "de": "Eine .eco und eine .ec aus dem Explorer aufs Tool ziehen",
+        "en": "Drag a .eco and a .ec from Explorer onto the tool"
+      },
+      "why": {
+        "de": "Gemessen ist der Weg dahinter (Dekompilieren und Kompilieren neben der Datei, Sicherung der alten .eco). Das Ziehen aus dem Explorer aufs Fenster und auf das Exe-Symbol hat noch niemand von Hand ausprobiert.",
+        "en": "Measured is the path behind it (decompiling and compiling next to the file, keeping the old .eco). Dragging from Explorer onto the window and onto the exe icon has not been tried by hand yet."
+      },
+      "steps": {
+        "de": [
+          "Mit dem WD Packer eine .eco aus einer .wd des Spiels entpacken, zum Beispiel TestPMMission.eco.",
+          "Diese .eco aus dem Explorer auf das Fenster des Tools ziehen.",
+          "Die entstandene TestPMMission.ec auf das Fenster ziehen.",
+          "Die .eco noch einmal ziehen, diesmal auf das Symbol von TW1_EcoTool.exe (das Tool ist dabei geschlossen)."
+        ],
+        "en": [
+          "Unpack a .eco from one of the game's .wd with the WD Packer, for example TestPMMission.eco.",
+          "Drag this .eco from Explorer onto the tool's window.",
+          "Drag the resulting TestPMMission.ec onto the window.",
+          "Drag the .eco once more, this time onto the TW1_EcoTool.exe icon (with the tool closed)."
+        ]
+      },
+      "expect": {
+        "de": "Nach Schritt 2 liegt TestPMMission.ec neben der .eco und ist rechts zu sehen. Nach Schritt 3 gibt es eine neue TestPMMission.eco und die alte als TestPMMission.eco.bak. Nach Schritt 4 startet das Tool und legt TestPMMission_decompiled.ec an.",
+        "en": "After step 2 TestPMMission.ec lies next to the .eco and shows on the right. After step 3 there is a new TestPMMission.eco and the old one as TestPMMission.eco.bak. After step 4 the tool starts and writes TestPMMission_decompiled.ec."
+      }
+    }
+  ]
+}

@@ -1,0 +1,69 @@
+--- a/TwoWorldsContainers.ec	2026-12-11 04:14:54.950330700 -0500
++++ b/TwoWorldsContainers.ec	2026-12-11 04:14:54.976399900 -0500
+@@ -9,6 +9,8 @@
+     int g3;
+     unit g4[1];
+ 
++    #include "TWRConfig.ech"
++
+     function int sub_0(int a1, int a2);
+     function int sub_35(int a1, int a2);
+     function int sub_70(int a1);
+@@ -61,6 +63,12 @@
+         int loc2;
+         int loc3;
+         string loc4;
++        int twrFill;
++        int twrRefill;
++        int twrStamp;
++        int twrChest;
++        int twrLeft;
++        string twrText;
+         loc3 = uHero.GetUnitValues().GetLevel();
+         if (uContainerObject.IsShopUnit() && uContainerObject.IsLive()) {
+             return 0;
+@@ -107,10 +115,41 @@
+             }
+             return 1;
+         } else if (uContainerObject.IsContainer()) {
+-            if (bFirstOpen && !(sub_11298(uContainerObject, uHero, bClosedLockSound, bOpenLockSound, bBrokenLockpickSound))) {
+-                return 0;
++            // TWR (respawn mod): a random-loot chest (one the game registered from a MARKER_CHEST)
++            // refills ChestRefillMinutes of play after it was last filled. Settings: Mods\TWRespawn.ini.
++            twrFill = bFirstOpen;
++            twrRefill = 0;
++            if (!(twrFill) && TWR_Feature("ChestRefill", TWR_DEF_CHEST_REFILL)) {
++                twrChest = 0;
++                twrStamp = 0;
++                uContainerObject.GetAttribute("ContainerNumber", twrChest);
++                uContainerObject.GetAttribute("TWRT", twrStamp);
++                if (twrChest > 0) {
++                    twrLeft = TWR_Ticks("ChestRefillMinutes", TWR_DEF_CHEST_MINUTES) - (GetCampaign().GetGameTick() - twrStamp);
++                    if (twrLeft > 0) {
++                        twrText.Format("TW Respawn: this chest refills in %d min", (twrLeft + TWR_TICKS_PER_MINUTE - 1) / TWR_TICKS_PER_MINUTE);
++                        TWR_Debug(twrText);
++                    } else if (TWR_Value("ChestOnlyWhenEmpty", TWR_DEF_CHEST_ONLY_EMPTY) && uContainerObject.GetObjectsInContainerCount() > 0) {
++                        TWR_Debug("TW Respawn: this chest is due, but only empty chests refill (ChestOnlyWhenEmpty)");
++                    } else {
++                        twrFill = 1;
++                        twrRefill = 1;
++                    }
++                }
+             }
+-            if (bFirstOpen) {
++            if (twrFill && (!(twrRefill) || TWR_Value("ChestRelock", TWR_DEF_CHEST_RELOCK))) {
++                if (!(sub_11298(uContainerObject, uHero, bClosedLockSound, bOpenLockSound, bBrokenLockpickSound))) {
++                    return 0;
++                }
++            }
++            if (twrFill) {
++                if (twrRefill && TWR_Value("ChestClearBeforeRefill", TWR_DEF_CHEST_CLEAR)) {
++                    uContainerObject.RemoveAllObjectsFromContainer();
++                }
++                uContainerObject.SetAttribute("TWRT", GetCampaign().GetGameTick() + 1);
++                if (twrRefill) {
++                    TWR_Say("This chest has been restocked.");
++                }
+                 loc2 = 0;
+                 uContainerObject.GetAttribute("BOMB", loc2);
+                 if (loc2 > 0) {

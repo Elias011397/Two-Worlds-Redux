@@ -1,0 +1,751 @@
+// TWR overlay for Two Worlds v1.7 (Steam, ITW exe): a d3d9.dll stand-in that forwards everything to the system
+// d3d9.dll and adds the mod's engine-side features.
+//
+//   Spell pages: the hero's spell slot list grows to Pages x 3 records; records 0..2 are the page on show (the only
+//   ones the engine lets you cast, see exe-spellpages-notes.txt). Left/Right arrow keys or D-pad Left/Right on the
+//   magic tab of the hero screen rotate the list by one page. The page number is kept in the list's grow-by field
+//   (+0x5B4), which the game saves and loads with the list. Exe loop patches (tools/patch_spellpages.py) keep the
+//   engine from walking hidden pages.
+//   Slide: the panel area of the last frame before a flip and of each new frame are copied from the back buffer
+//   and drawn sliding past each other for AnimationMs.
+//
+// Settings: Mods\TWRespawn.ini [SpellPages]. Log: Mods\TWROverlay.log.
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <d3d9.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdarg.h>
+
+typedef unsigned char u8;
+
+// ---------------------------------------------------------------- forwarding to the real d3d9.dll
+static HMODULE g_real;
+static FARPROC g_fn[17];
+static const char* const g_names[17] = {
+    "D3DPERF_BeginEvent", "D3DPERF_EndEvent", "D3DPERF_GetStatus", "D3DPERF_QueryRepeatFrame",
+    "D3DPERF_SetMarker", "D3DPERF_SetOptions", "D3DPERF_SetRegion", "DebugSetLevel", "DebugSetMute",
+    "Direct3D9EnableMaximizedWindowedModeShim", "Direct3DCreate9", "Direct3DCreate9Ex",
+    "Direct3DCreate9On12", "Direct3DCreate9On12Ex", "Direct3DShaderValidatorCreate9", "PSGPError",
+    "PSGPSampleTexture"};
+
+#define THUNK(i, name) extern "C" __declspec(naked) void T_##name() { __asm { jmp dword ptr [g_fn + i * 4] } }
+THUNK(0, D3DPERF_BeginEvent)
+THUNK(1, D3DPERF_EndEvent)
+THUNK(2, D3DPERF_GetStatus)
+THUNK(3, D3DPERF_QueryRepeatFrame)
+THUNK(4, D3DPERF_SetMarker)
+THUNK(5, D3DPERF_SetOptions)
+THUNK(6, D3DPERF_SetRegion)
+THUNK(7, DebugSetLevel)
+THUNK(8, DebugSetMute)
+THUNK(9, Direct3D9EnableMaximizedWindowedModeShim)
+THUNK(11, Direct3DCreate9Ex)
+THUNK(12, Direct3DCreate9On12)
+THUNK(13, Direct3DCreate9On12Ex)
+THUNK(14, Direct3DShaderValidatorCreate9)
+THUNK(15, PSGPError)
+THUNK(16, PSGPSampleTexture)
+
+// ---------------------------------------------------------------- settings and log
+static char g_ini[MAX_PATH], g_logPath[MAX_PATH];
+static int g_pagesOn = 1, g_pages = 25, g_animMs = 250, g_showPage = 1, g_labelX = 50, g_labelY = 93;
+
+static void Log(const char* fmt, ...)
+{
+    FILE* f = fopen(g_logPath, "a");
+    if (!f) return;
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    fprintf(f, "%02d:%02d:%02d ", t.wHour, t.wMinute, t.wSecond);
+    va_list a;
+    va_start(a, fmt);
+    vfprintf(f, fmt, a);
+    va_end(a);
+    fputc('\n', f);
+    fclose(f);
+}
+
+static void LoadSettings()
+{
+    char dir[MAX_PATH];
+    GetModuleFileNameA(NULL, dir, MAX_PATH);
+    char* s = strrchr(dir, '\\');
+    if (s) *s = 0;
+    sprintf(g_ini, "%s\\Mods\\TWRespawn.ini", dir);
+    sprintf(g_logPath, "%s\\Mods\\TWROverlay.log", dir);
+    g_pagesOn = GetPrivateProfileIntA("SpellPages", "Enabled", 1, g_ini);
+    g_pages = GetPrivateProfileIntA("SpellPages", "Pages", 25, g_ini);
+    if (g_pages < 2) g_pages = 2;
+    if (g_pages > 100) g_pages = 100;
+    g_animMs = GetPrivateProfileIntA("SpellPages", "AnimationMs", 250, g_ini);
+    g_showPage = GetPrivateProfileIntA("SpellPages", "ShowPageNumber", 1, g_ini);
+    g_labelX = GetPrivateProfileIntA("SpellPages", "LabelX", 50, g_ini);
+    g_labelY = GetPrivateProfileIntA("SpellPages", "LabelY", 93, g_ini);
+}
+
+// ---------------------------------------------------------------- game addresses (TwoWorlds.exe v1.7)
+enum : DWORD {
+    G_NETGAME = 0xA8FD70,
+    G_KEY = 0xAA8328,
+    G_KEYREPEAT = 0xAA8334,
+    G_HOTKEYMENU = 0xAB70A0,
+    F_TOPDIALOG = 0x43CB10,      // () -> top modal dialog or 0 (keeps esi); used the same way at 0x5ED670
+    G_PADUI1 = 0xAA865C, G_PADUI2 = 0xA5EE64,   // both set = gamepad interface
+    VT_HERODLG = 0x9D5554,       // CHeroDialog
+    VT_MAGICSLOTS = 0x9D5064,    // CHeroMagicSlotsControl
+    F_GETHERO = 0x46EDB0,        // () -> hero unit in eax
+    F_RESIZE = 0x573D00,         // eax = grow (-1 keep); stdcall (array, count)
+    F_VALIDATE = 0x58BAD0,       // esi = unit: unequip cards/boosters whose requirements are not met
+    F_DLGSOUND = 0x5F1430,       // stdcall (dlg, index into the inventory sound lists)
+    SND_CARD = 0x24,             // INTERFACE_ActionMagicCard (placing a card on a slot)
+    HOOK_KEY = 0x61B918, KEY_REPEAT = 0x61BE09, KEY_HANDLED = 0x61B82B, KEY_CONT = 0x61B924,
+    HOOK_PAD = 0x61EE10, PAD_CONT = 0x61EE18,
+};
+static const u8 ORIG_KEY[12] = {0x39, 0x2D, 0x34, 0x83, 0xAA, 0x00, 0x0F, 0x85, 0xE5, 0x04, 0x00, 0x00};
+static const u8 ORIG_PAD[8] = {0x56, 0x8B, 0x74, 0x24, 0x08, 0x83, 0xFE, 0x05};
+
+static u8* GetHero()
+{
+    u8* h;
+    __asm {
+        mov eax, F_GETHERO
+        call eax
+        mov h, eax
+    }
+    return h;
+}
+
+static void ResizeSlots(u8* arr, int count)
+{
+    __asm {
+        push count
+        push arr
+        or eax, -1
+        mov ecx, F_RESIZE
+        call ecx
+    }
+}
+
+static void Validate(u8* hero)
+{
+    __asm {
+        pushad
+        mov esi, hero
+        mov eax, F_VALIDATE
+        call eax
+        popad
+    }
+}
+
+static void DlgSound(u8* dlg, int idx)
+{
+    __asm {
+        push idx
+        push dlg
+        mov eax, F_DLGSOUND
+        call eax
+    }
+}
+
+static void RefreshControl(u8* ctrl)
+{
+    __asm {
+        mov ecx, ctrl
+        mov eax, [ecx]
+        call dword ptr [eax + 0x40]
+    }
+}
+
+static u8* FindMagicControl(u8* dlg)
+{
+    u8** items = *(u8***)(dlg + 0xE4 + 0xC);
+    int n = *(int*)(dlg + 0xE4 + 0x10);
+    if (!items || n <= 0 || n > 64) return 0;
+    for (int i = 0; i < n; i++)
+        if (items[i] && *(DWORD*)items[i] == VT_MAGICSLOTS) return items[i];
+    return 0;
+}
+
+// ---------------------------------------------------------------- spell pages
+static volatile LONG g_flipPending;     // direction of the last flip, read by the next Present
+static int g_flipDir;
+
+static int CurrentPage(u8* hero, int* pages)
+{
+    int count = *(int*)(hero + 0x5AC);
+    *pages = count / 3;
+    int g = *(int*)(hero + 0x5B4);
+    return (g >= 1 && g <= *pages) ? g - 1 : 0;
+}
+
+static int Flip(u8* dlg, int dir)
+{
+    if (*(int*)G_NETGAME) return 0;                    // single player only (peers would get a 75-slot hero)
+    u8* hero = GetHero();
+    if (!hero) return 0;
+    int want = g_pages * 3;
+    int count = *(int*)(hero + 0x5AC);
+    if (count < want) {
+        ResizeSlots(hero + 0x5A4, want);
+        int now = *(int*)(hero + 0x5AC);
+        Log("spell pages: slot list %d -> %d records", count, now);
+        count = now;
+    }
+    if (count < 6 || count % 3) return 1;
+    u8* recs = *(u8**)(hero + 0x5A8);
+    if (!recs) return 1;
+    const int REC = 0x28, PAGE = 3 * REC;
+    u8 tmp[PAGE];
+    if (dir > 0) {               // next page: records 3.. move to the front, the shown page goes to the back
+        memcpy(tmp, recs, PAGE);
+        memmove(recs, recs + PAGE, (count - 3) * REC);
+        memcpy(recs + (count - 3) * REC, tmp, PAGE);
+    } else {
+        memcpy(tmp, recs + (count - 3) * REC, PAGE);
+        memmove(recs + PAGE, recs, (count - 3) * REC);
+        memcpy(recs, tmp, PAGE);
+    }
+    int pages, p = CurrentPage(hero, &pages);
+    p = (p + dir + pages) % pages;
+    *(int*)(hero + 0x5B4) = p + 1;
+    Validate(hero);
+    u8* ctrl = FindMagicControl(dlg);
+    if (ctrl) RefreshControl(ctrl);
+    DlgSound(dlg, SND_CARD);
+    g_flipDir = dir;
+    InterlockedExchange(&g_flipPending, 1);
+    return 1;
+}
+
+extern "C" int __cdecl OnHeroKey(u8* dlg)
+{
+    if (!g_pagesOn || *(int*)(dlg + 0x150) != 2) return 0;
+    int key = *(int*)G_KEY;
+    if (key == 0xCB) return Flip(dlg, -1);
+    if (key == 0xCD) return Flip(dlg, +1);
+    return 0;
+}
+
+extern "C" int __cdecl OnHeroPad(u8* dlg, int idx)
+{
+    if (!g_pagesOn || *(int*)(dlg + 0x150) != 2) return 0;
+    u8* hk = *(u8**)G_HOTKEYMENU;
+    if (hk && *(int*)(hk + 0x190)) return 0;
+    return Flip(dlg, idx == 2 ? -1 : +1);
+}
+
+// CHeroDialog::WndProc, at the key-down branch: esi = dialog, ebp = 0
+extern "C" __declspec(naked) void KeyStub()
+{
+    __asm {
+        cmp dword ptr ds:[G_KEYREPEAT], ebp
+        jne repeat_
+        pushad
+        push esi
+        call OnHeroKey
+        add esp, 4
+        mov [esp + 28], eax
+        popad
+        test eax, eax
+        jnz handled
+        push KEY_CONT
+        ret
+    repeat_:
+        push KEY_REPEAT
+        ret
+    handled:
+        push KEY_HANDLED
+        ret
+    }
+}
+
+// CHeroDialog::OnPadButtonDown(idx), thiscall
+extern "C" __declspec(naked) void PadStub()
+{
+    __asm {
+        mov eax, [esp + 4]
+        cmp eax, 2
+        je check
+        cmp eax, 3
+        jne orig
+    check:
+        pushad
+        push eax
+        push ecx
+        call OnHeroPad
+        add esp, 8
+        mov [esp + 28], eax
+        popad
+        test eax, eax
+        jz orig
+        mov eax, 1
+        ret 4
+    orig:
+        push esi
+        mov esi, [esp + 8]
+        cmp esi, 5
+        push PAD_CONT
+        ret
+    }
+}
+
+// The hero screen is tracked through its own vtable: every message it gets (mouse moves, keys, timers) records
+// it, its destructor forgets it.
+static u8* volatile g_heroDlg;
+static DWORD g_heroSeen;
+typedef int(__fastcall* HeroWndProcFn)(u8*, void*, int, int, int);
+typedef void*(__fastcall* HeroDtorFn)(u8*, void*, int);
+static HeroWndProcFn g_heroWndProc;
+static HeroDtorFn g_heroDtor;
+
+static int __fastcall HkHeroWndProc(u8* self, void*, int msg, int wp, int lp)
+{
+    if (g_heroDlg != self) Log("hero screen open (%p)", self);
+    g_heroDlg = self;
+    g_heroSeen = GetTickCount();
+    return g_heroWndProc(self, 0, msg, wp, lp);
+}
+
+static void* __fastcall HkHeroDtor(u8* self, void*, int flags)
+{
+    if (g_heroDlg == self) {
+        g_heroDlg = 0;
+        Log("hero screen closed");
+    }
+    return g_heroDtor(self, 0, flags);
+}
+
+static bool PatchJmp(DWORD at, void* to, const u8* expect, int len)
+{
+    u8* p = (u8*)at;
+    if (IsBadReadPtr(p, len) || memcmp(p, expect, len)) return false;
+    DWORD old;
+    if (!VirtualProtect(p, len, PAGE_EXECUTE_READWRITE, &old)) return false;
+    p[0] = 0xE9;
+    *(DWORD*)(p + 1) = (DWORD)to - (at + 5);
+    for (int i = 5; i < len; i++) p[i] = 0x90;
+    VirtualProtect(p, len, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), p, len);
+    return true;
+}
+
+static void InstallGameHooks()
+{
+    if (!g_pagesOn) return;
+    bool k = PatchJmp(HOOK_KEY, (void*)KeyStub, ORIG_KEY, sizeof ORIG_KEY);
+    bool p = PatchJmp(HOOK_PAD, (void*)PadStub, ORIG_PAD, sizeof ORIG_PAD);
+    Log("spell pages: %d pages, key hook %s, pad hook %s", g_pages, k ? "ok" : "FAILED (unknown exe)",
+        p ? "ok" : "FAILED (unknown exe)");
+    if (k || p) {
+        void** vt = (void**)VT_HERODLG;
+        if (vt[0] == (void*)0x61B460 && vt[70] == (void*)0x61B7E0) {
+            DWORD old;
+            VirtualProtect(vt, 71 * 4, PAGE_READWRITE, &old);
+            g_heroDtor = (HeroDtorFn)vt[0];
+            vt[0] = (void*)HkHeroDtor;
+            g_heroWndProc = (HeroWndProcFn)vt[70];
+            vt[70] = (void*)HkHeroWndProc;
+            VirtualProtect(vt, 71 * 4, old, &old);
+        } else
+            Log("hero screen vtable not as expected: no page label or slide");
+    }
+    if (!k && !p) g_pagesOn = 0;
+}
+
+// ---------------------------------------------------------------- drawing
+typedef HRESULT(STDMETHODCALLTYPE* PresentFn)(IDirect3DDevice9*, const RECT*, const RECT*, HWND, const RGNDATA*);
+typedef HRESULT(STDMETHODCALLTYPE* ResetFn)(IDirect3DDevice9*, D3DPRESENT_PARAMETERS*);
+typedef HRESULT(STDMETHODCALLTYPE* CreateDeviceFn)(IDirect3D9*, UINT, D3DDEVTYPE, HWND, DWORD,
+                                                    D3DPRESENT_PARAMETERS*, IDirect3DDevice9**);
+static PresentFn g_present;
+static ResetFn g_reset;
+static CreateDeviceFn g_createDevice;
+static bool g_broken;
+
+struct Snap {
+    IDirect3DTexture9* tex;
+    IDirect3DSurface9* surf;
+};
+static Snap g_last, g_old, g_new;
+static int g_snapW, g_snapH;
+static D3DFORMAT g_snapFmt;
+static bool g_haveLast;
+static bool g_animOn;
+static DWORD g_animStart;
+static int g_animDir;
+static IDirect3DStateBlock9* g_sb;
+static IDirect3DTexture9* g_label;
+static int g_labelW, g_labelH, g_labelPage = -1, g_labelPages, g_labelPx;
+static IDirect3DTexture9* g_hint;
+static int g_hintW, g_hintH, g_hintPad = -1, g_hintPx;
+static bool g_loggedPanel;
+
+static void FreeSnap(Snap& s)
+{
+    if (s.surf) s.surf->Release();
+    if (s.tex) s.tex->Release();
+    s.surf = 0;
+    s.tex = 0;
+}
+
+static void FreeDefaultPool()
+{
+    FreeSnap(g_last);
+    FreeSnap(g_old);
+    FreeSnap(g_new);
+    g_snapW = g_snapH = 0;
+    g_haveLast = false;
+    g_animOn = false;
+    if (g_sb) g_sb->Release();
+    g_sb = 0;
+}
+
+static bool MakeSnap(IDirect3DDevice9* dev, Snap& s, int w, int h, D3DFORMAT f)
+{
+    if (FAILED(dev->CreateTexture(w, h, 1, D3DUSAGE_RENDERTARGET, f, D3DPOOL_DEFAULT, &s.tex, 0))) return false;
+    s.tex->GetSurfaceLevel(0, &s.surf);
+    return true;
+}
+
+static IDirect3DTexture9* MakeLabel(IDirect3DDevice9* dev, const wchar_t* text, int px, int* ow, int* oh,
+                                    const wchar_t* face = L"Georgia", int weight = FW_BOLD)
+{
+    HDC dc = CreateCompatibleDC(0);
+    HFONT font = CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, face);
+    HGDIOBJ of = SelectObject(dc, font);
+    SIZE sz;
+    GetTextExtentPoint32W(dc, text, (int)wcslen(text), &sz);
+    int w = sz.cx + 8, h = sz.cy + 4;
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    void* bits = 0;
+    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, 0, 0);
+    HGDIOBJ ob = SelectObject(dc, bmp);
+    memset(bits, 0, w * h * 4);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(255, 255, 255));
+    TextOutW(dc, 4, 2, text, (int)wcslen(text));
+    GdiFlush();
+    IDirect3DTexture9* tex = 0;
+    if (SUCCEEDED(dev->CreateTexture(w, h, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex, 0))) {
+        D3DLOCKED_RECT lr;
+        if (SUCCEEDED(tex->LockRect(0, &lr, 0, 0))) {
+            for (int y = 0; y < h; y++) {
+                DWORD* src = (DWORD*)bits + y * w;
+                DWORD* dst = (DWORD*)((u8*)lr.pBits + y * lr.Pitch);
+                for (int x = 0; x < w; x++) {
+                    DWORD a = src[x] & 0xFF;
+                    dst[x] = (a << 24) | 0xFFFFFF;
+                }
+            }
+            tex->UnlockRect(0);
+        }
+    }
+    SelectObject(dc, ob);
+    SelectObject(dc, of);
+    DeleteObject(bmp);
+    DeleteObject(font);
+    DeleteDC(dc);
+    *ow = w;
+    *oh = h;
+    return tex;
+}
+
+struct Vtx {
+    float x, y, z, rhw;
+    DWORD c;
+    float u, v;
+};
+
+static void Quad(IDirect3DDevice9* dev, IDirect3DBaseTexture9* tex, float x, float y, float w, float h, DWORD c)
+{
+    x -= 0.5f;
+    y -= 0.5f;
+    Vtx v[4] = {{x, y, 0, 1, c, 0, 0}, {x + w, y, 0, 1, c, 1, 0}, {x, y + h, 0, 1, c, 0, 1}, {x + w, y + h, 0, 1, c, 1, 1}};
+    dev->SetTexture(0, tex);
+    dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, v, sizeof(Vtx));
+}
+
+static u8* TopDialog()
+{
+    u8* d;
+    __asm {
+        mov eax, F_TOPDIALOG
+        call eax
+        mov d, eax
+    }
+    return d;
+}
+
+// The hero screen on its magic tab: the dialog, its spell slots control and that control's screen rectangle
+// (controls keep their rect at +0x20: the dialog's hit test PtInRect(child+0x20) at 0x5EF1FC).
+static bool FindPanel(u8** pdlg, u8** pctrl, RECT* rc)
+{
+    u8* d = g_heroDlg;
+    if (!d || *(DWORD*)d != VT_HERODLG || *(int*)(d + 0x150) != 2) return false;
+    u8* c = FindMagicControl(d);
+    if (!c) return false;
+    *pdlg = d;
+    *pctrl = c;
+    *rc = *(RECT*)(c + 0x20);
+    return true;
+}
+
+static void SetupStates(IDirect3DDevice9* dev, const D3DSURFACE_DESC& bd, const RECT& clip)
+{
+    D3DVIEWPORT9 vp = {0, 0, bd.Width, bd.Height, 0.0f, 1.0f};
+    dev->SetViewport(&vp);
+    dev->SetVertexShader(0);
+    dev->SetPixelShader(0);
+    dev->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
+    dev->SetRenderState(D3DRS_ZENABLE, FALSE);
+    dev->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+    dev->SetRenderState(D3DRS_LIGHTING, FALSE);
+    dev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+    dev->SetRenderState(D3DRS_FOGENABLE, FALSE);
+    dev->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+    dev->SetRenderState(D3DRS_STENCILENABLE, FALSE);
+    dev->SetRenderState(D3DRS_COLORWRITEENABLE, 0xF);
+    dev->SetRenderState(D3DRS_SRGBWRITEENABLE, FALSE);
+    dev->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+    dev->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+    dev->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
+    dev->SetRenderState(D3DRS_SCISSORTESTENABLE, TRUE);
+    dev->SetScissorRect(&clip);
+    dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
+    dev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+    dev->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+    dev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_MODULATE);
+    dev->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+    dev->SetTextureStageState(0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE);
+    dev->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0);
+    dev->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+    dev->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+    dev->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+    dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+    dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+    dev->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+    dev->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+    dev->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+    dev->SetSamplerState(0, D3DSAMP_SRGBTEXTURE, 0);
+}
+
+static void Frame(IDirect3DDevice9* dev)
+{
+    if (!g_pagesOn) return;
+    u8 *dlg, *ctrl;
+    RECT rc;
+    bool vis = FindPanel(&dlg, &ctrl, &rc);
+    LONG flipped = InterlockedExchange(&g_flipPending, 0);
+    if (!vis) {
+        g_animOn = false;
+        g_haveLast = false;
+        return;
+    }
+    IDirect3DSurface9* bb = 0;
+    if (FAILED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb) return;
+    D3DSURFACE_DESC bd;
+    bb->GetDesc(&bd);
+    if (!g_loggedPanel) {
+        g_loggedPanel = true;
+        int* c = (int*)ctrl;
+        Log("panel: back buffer %ux%u fmt %d; control %p rect (%ld,%ld)-(%ld,%ld); ctrl+0x10..0x4c: %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d",
+            bd.Width, bd.Height, bd.Format, ctrl, rc.left, rc.top, rc.right, rc.bottom, c[4], c[5], c[6], c[7], c[8],
+            c[9], c[10], c[11], c[12], c[13], c[14], c[15], c[16], c[17], c[18], c[19]);
+    }
+    if (rc.left < 0) rc.left = 0;
+    if (rc.top < 0) rc.top = 0;
+    if (rc.right > (LONG)bd.Width) rc.right = bd.Width;
+    if (rc.bottom > (LONG)bd.Height) rc.bottom = bd.Height;
+    int w = rc.right - rc.left, h = rc.bottom - rc.top;
+    bool rectOk = w >= 32 && h >= 32;
+
+    u8* hero = GetHero();
+    int pages = 0, page = hero ? CurrentPage(hero, &pages) : 0;
+
+    if (!g_sb && FAILED(dev->CreateStateBlock(D3DSBT_ALL, &g_sb))) g_sb = 0;
+    if (rectOk && g_animMs > 0 && (w != g_snapW || h != g_snapH || bd.Format != g_snapFmt)) {
+        FreeSnap(g_last);
+        FreeSnap(g_old);
+        FreeSnap(g_new);
+        g_haveLast = false;
+        g_animOn = false;
+        if (MakeSnap(dev, g_last, w, h, bd.Format) && MakeSnap(dev, g_old, w, h, bd.Format) &&
+            MakeSnap(dev, g_new, w, h, bd.Format)) {
+            g_snapW = w;
+            g_snapH = h;
+            g_snapFmt = bd.Format;
+        } else {
+            FreeSnap(g_last);
+            FreeSnap(g_old);
+            FreeSnap(g_new);
+            g_snapW = g_snapH = 0;
+            Log("could not create snapshot textures %dx%d", w, h);
+        }
+    }
+    bool canAnim = rectOk && g_snapW && g_animMs > 0;
+    if (flipped && canAnim && g_haveLast) {
+        Snap t = g_old;
+        if (g_animOn) { g_old = g_new; g_new = t; }
+        else { g_old = g_last; g_last = t; }
+        g_animOn = true;
+        g_animStart = GetTickCount();
+        g_animDir = g_flipDir;
+    }
+    float e = 1.0f;
+    if (g_animOn) {
+        float t = (float)(GetTickCount() - g_animStart) / (float)g_animMs;
+        if (t >= 1.0f) g_animOn = false;
+        else e = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
+    }
+    if (canAnim) {
+        if (g_animOn) dev->StretchRect(bb, &rc, g_new.surf, 0, D3DTEXF_NONE);
+        else {
+            dev->StretchRect(bb, &rc, g_last.surf, 0, D3DTEXF_NONE);
+            g_haveLast = true;
+        }
+    }
+
+    bool label = g_showPage && pages >= 2 && rectOk;
+    if (label && (page != g_labelPage || pages != g_labelPages || g_labelPx != h / 22)) {
+        if (g_label) g_label->Release();
+        wchar_t s[64];
+        swprintf(s, 64, L"Page %d / %d", page + 1, pages);
+        g_labelPx = h / 22;
+        int px = g_labelPx < 14 ? 14 : g_labelPx;
+        g_label = MakeLabel(dev, s, px, &g_labelW, &g_labelH);
+        g_labelPage = page;
+        g_labelPages = pages;
+    }
+    int pad = (*(int*)G_PADUI1 && *(int*)G_PADUI2) ? 1 : 0;
+    if (label && (pad != g_hintPad || g_hintPx != h / 34)) {
+        if (g_hint) g_hint->Release();
+        g_hintPx = h / 34;
+        int px = g_hintPx < 12 ? 12 : g_hintPx;
+        g_hint = MakeLabel(dev, pad ? L"D-pad \x25C4 \x25BA  turn page" : L"\x2190 / \x2192  turn page", px,
+                           &g_hintW, &g_hintH, L"Segoe UI", FW_SEMIBOLD);
+        g_hintPad = pad;
+    }
+    if (!g_animOn && !(label && g_label)) {
+        bb->Release();
+        return;
+    }
+    if (g_sb) g_sb->Capture();
+    IDirect3DSurface9* oldRT = 0;
+    dev->GetRenderTarget(0, &oldRT);
+    dev->SetRenderTarget(0, bb);
+    if (SUCCEEDED(dev->BeginScene())) {
+        if (g_animOn) {
+            SetupStates(dev, bd, rc);
+            dev->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+            dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+            dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+            float off = (float)(int)(w * e);
+            float dx = (float)g_animDir;
+            Quad(dev, g_old.tex, rc.left - dx * off, (float)rc.top, (float)w, (float)h, 0xFFFFFFFF);
+            Quad(dev, g_new.tex, rc.left + dx * (w - off), (float)rc.top, (float)w, (float)h, 0xFFFFFFFF);
+        }
+        if (label && g_label) {
+            RECT all = {0, 0, (LONG)bd.Width, (LONG)bd.Height};
+            SetupStates(dev, bd, all);
+            dev->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+            // on the brown background under the centre spell, above the scroll row
+            // (LabelX/LabelY: centre of the two lines, percent of the spell area)
+            float cx = rc.left + w * g_labelX / 100.0f;
+            float x = cx - g_labelW / 2.0f;
+            if (x < rc.left) x = (float)rc.left;
+            float y = rc.top + h * g_labelY / 100.0f - (g_labelH + (g_hint ? g_hintH : 0)) / 2.0f;
+            Quad(dev, g_label, x + 2, y + 2, (float)g_labelW, (float)g_labelH, 0xC0000000);
+            Quad(dev, g_label, x, y, (float)g_labelW, (float)g_labelH, 0xFFF1E6C8);
+            if (g_hint) {
+                float hx = cx - g_hintW / 2.0f, hy = y + g_labelH;
+                if (hx < rc.left) hx = (float)rc.left;
+                Quad(dev, g_hint, hx + 2, hy + 2, (float)g_hintW, (float)g_hintH, 0xC0000000);
+                Quad(dev, g_hint, hx, hy, (float)g_hintW, (float)g_hintH, 0xFFB8C4CC);
+            }
+        }
+        dev->EndScene();
+    }
+    if (oldRT) {
+        dev->SetRenderTarget(0, oldRT);
+        oldRT->Release();
+    }
+    if (g_sb) g_sb->Apply();
+    dev->SetTexture(0, 0);
+    bb->Release();
+}
+
+static void SafeFrame(IDirect3DDevice9* dev)
+{
+    __try {
+        Frame(dev);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_broken = true;
+        Log("overlay drawing stopped after an exception (code %08lx)", GetExceptionCode());
+    }
+}
+
+static HRESULT STDMETHODCALLTYPE HkPresent(IDirect3DDevice9* dev, const RECT* a, const RECT* b, HWND w, const RGNDATA* r)
+{
+    if (!g_broken) SafeFrame(dev);
+    return g_present(dev, a, b, w, r);
+}
+
+static HRESULT STDMETHODCALLTYPE HkReset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* pp)
+{
+    FreeDefaultPool();
+    return g_reset(dev, pp);
+}
+
+static void HookSlot(void* obj, int slot, void* fn, void** orig)
+{
+    void** vt = *(void***)obj;
+    if (vt[slot] == fn) return;
+    DWORD old;
+    VirtualProtect(&vt[slot], 4, PAGE_EXECUTE_READWRITE, &old);
+    *orig = vt[slot];
+    vt[slot] = fn;
+    VirtualProtect(&vt[slot], 4, old, &old);
+}
+
+static HRESULT STDMETHODCALLTYPE HkCreateDevice(IDirect3D9* d3d, UINT ad, D3DDEVTYPE t, HWND w, DWORD f,
+                                                D3DPRESENT_PARAMETERS* pp, IDirect3DDevice9** out)
+{
+    HRESULT hr = g_createDevice(d3d, ad, t, w, f, pp, out);
+    if (SUCCEEDED(hr) && out && *out) {
+        HookSlot(*out, 16, (void*)HkReset, (void**)&g_reset);
+        HookSlot(*out, 17, (void*)HkPresent, (void**)&g_present);
+        Log("device created %ux%u, overlay attached", pp ? pp->BackBufferWidth : 0, pp ? pp->BackBufferHeight : 0);
+    }
+    return hr;
+}
+
+extern "C" IDirect3D9* WINAPI MyDirect3DCreate9(UINT v)
+{
+    typedef IDirect3D9*(WINAPI * Fn)(UINT);
+    IDirect3D9* d = g_fn[10] ? ((Fn)g_fn[10])(v) : 0;
+    if (d) HookSlot(d, 16, (void*)HkCreateDevice, (void**)&g_createDevice);
+    return d;
+}
+
+BOOL WINAPI DllMain(HINSTANCE inst, DWORD why, LPVOID)
+{
+    if (why == DLL_PROCESS_ATTACH) {
+        DisableThreadLibraryCalls(inst);
+        char path[MAX_PATH];
+        GetSystemDirectoryA(path, MAX_PATH);
+        strcat(path, "\\d3d9.dll");
+        g_real = LoadLibraryA(path);
+        if (!g_real) return FALSE;
+        for (int i = 0; i < 17; i++) g_fn[i] = GetProcAddress(g_real, g_names[i]);
+        LoadSettings();
+        Log("TWR overlay loaded");
+        InstallGameHooks();
+    }
+    return TRUE;
+}

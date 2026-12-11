@@ -1,0 +1,19 @@
+LIBRARY d3d9
+EXPORTS
+    Direct3DCreate9=_MyDirect3DCreate9@4
+    D3DPERF_BeginEvent=T_D3DPERF_BeginEvent
+    D3DPERF_EndEvent=T_D3DPERF_EndEvent
+    D3DPERF_GetStatus=T_D3DPERF_GetStatus
+    D3DPERF_QueryRepeatFrame=T_D3DPERF_QueryRepeatFrame
+    D3DPERF_SetMarker=T_D3DPERF_SetMarker
+    D3DPERF_SetOptions=T_D3DPERF_SetOptions
+    D3DPERF_SetRegion=T_D3DPERF_SetRegion
+    DebugSetLevel=T_DebugSetLevel
+    DebugSetMute=T_DebugSetMute
+    Direct3D9EnableMaximizedWindowedModeShim=T_Direct3D9EnableMaximizedWindowedModeShim
+    Direct3DCreate9Ex=T_Direct3DCreate9Ex
+    Direct3DCreate9On12=T_Direct3DCreate9On12
+    Direct3DCreate9On12Ex=T_Direct3DCreate9On12Ex
+    Direct3DShaderValidatorCreate9=T_Direct3DShaderValidatorCreate9
+    PSGPError=T_PSGPError
+    PSGPSampleTexture=T_PSGPSampleTexture

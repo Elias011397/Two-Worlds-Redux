@@ -1,0 +1,28 @@
+TwoWorlds.exe patches (v1.7 Steam, ITW "Text Input" exe + 4GB/LAA flag), applied 2026-12-10
+Backup of the exe before these patches: TwoWorlds.exe.before-borderless-patch (this folder)
+File offset = VA - 0x401000 + 0x400
+
+1. Windowed mode may be as large as the desktop (start-up validation, func 0x449bc0)
+   VA 0x449bfd   7d 10  -> 90 90     (width < desktop width check)
+   VA 0x449c0d   7c 03  -> eb 03     (height < desktop height check)
+
+2. Windowed resolution menu lists modes as large as the desktop (func 0x44aeb0)
+   VA 0x44b164   0f 8d 43 02 00 00 -> 90 x6
+   VA 0x44b171   0f 8d 36 02 00 00 -> 90 x6
+
+3. Windows key not blocked (DirectInput SetCooperativeLevel without DISCL_NOWINKEY 0x10)
+   VA 0x6def37   6a 15 -> 6a 05      (mouse:    exclusive | foreground)
+   VA 0x6defe8   6a 16 -> 6a 06      (keyboard: nonexclusive | foreground)
+
+Borderless: registry HKCU\Software\Reality Pump\TwoWorlds\Graphics FullScreen=0, Width=3840, Height=2160,
+plus tools\tw-borderless.ps1 via Steam launch options. AppCompat: HIGHDPIAWARE on TwoWorlds.exe.
+
+4. 4th booster slot per spell (2026-12-10): 87 same-length patches by tools/patch4slot.py, full table in
+   exe-4th-booster-patch.txt; UI layout in Mods\TWR4Slot.wd. Installed by mod/install-4slot.sh (backup
+   TwoWorlds.exe.before-4slot, includes patches 1-3); undo with mod/uninstall-4slot.sh.
+
+5. Pause when unfocused (2026-12-11): tools/patch_focuspause.py (install: mod/install-focuspause.sh, backup
+   TwoWorlds.exe.before-focuspause; undo: mod/uninstall-focuspause.sh). Hook VA 0x404e54 (13 bytes -> jmp cave),
+   cave 0x974960 (109 bytes, zero tail of .text after the ITW input code), flag dword 0xb64ff0 (zero tail of the
+   last .data page). Single player only: focus lost -> SetPause(1) (0x40ff70, eax=on) unless already paused,
+   Sleep(20)/frame while unfocused; focus back -> SetPause(0) if we paused it. install/uninstall-4slot.sh re-apply it.

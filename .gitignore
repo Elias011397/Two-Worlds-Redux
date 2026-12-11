@@ -1,0 +1,40 @@
+# Files the player provides (game exe, SDK installer, ...): never committed
+downloads/*
+!downloads/README.md
+
+# Everything made from the player's own game files, and build output
+cache/
+build/
+out/
+work/
+overlay/out/
+*.eco
+*.ec-pp
+*.wd
+*.exe
+*.dll
+*.lib
+*.exp
+*.obj
+*.pdb
+*.dds
+*.DDS
+mod/hud/icons/
+
+# Game-derived sources (decompiled scripts, interface files): generated locally, never shared
+*.ec
+*.rc
+*.dat
+!mod/scripts/includes/*.ech
+
+# Local settings, logs, saves
+local.ini
+*.log
+*.TwoWorldsSave
+save-backups/
+tools/perfwatch.on
+
+# Python
+__pycache__/
+*.pyc
+.venv/

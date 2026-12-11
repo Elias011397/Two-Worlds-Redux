@@ -1,0 +1,58 @@
+--- a/TwoWorldsHeroControl.ec	2026-12-11 04:14:55.206821700 -0500
++++ b/TwoWorldsHeroControl.ec	2026-12-11 04:14:55.230097900 -0500
+@@ -21,6 +21,8 @@
+     int g15;
+     int g16;
+ 
++    #include "TWRConfig.ech"
++
+     function int sub_0(int a1, int a2);
+     function int sub_35(int a1, int a2);
+     function int sub_70(int a1);
+@@ -63,10 +65,35 @@
+         return state_1;
+     }
+ 
++    // TWR (respawn mod): on Hard the hero earns HardXPPercent (150) of experience. The engine hands out
++    // experience itself, so every gain since the last check is topped up here (kills, quests, everything).
++    // The last seen total is kept on the hero (attribute TWRX); experience from before is not changed.
++    function void TWR_HardXP(unit uHero)
++    {
++        int nNow, nLast, nPct, nExtra;
++        if (uHero == null) return;
++        nNow = uHero.GetUnitValues().GetExperiencePoints();
++        nLast = -1;
++        uHero.GetAttribute("TWRX", nLast);
++        if (nLast >= 0 && nNow == nLast) return;
++        if (nLast >= 0 && nNow > nLast && GetCampaign().EventGetDifficultyLevel() > 1 && TWR_Feature("HardXP", TWR_DEF_HARD_XP))
++        {
++            nPct = TWR_Value("HardXPPercent", TWR_DEF_HARD_XP_PCT);
++            nExtra = (nNow - nLast) * (nPct - 100) / 100;
++            if (nExtra > 0)
++            {
++                nNow = nNow + nExtra;
++                uHero.GetUnitValues().SetExperiencePoints(nNow);
++            }
++        }
++        uHero.SetAttribute("TWRX", nNow);
++    }
++
+     state state_1
+     {
+         unit loc1;
+         loc1 = GetCampaign().GetPlayerHeroUnit(g4);
++        TWR_HardXP(loc1);
+         sub_3821(loc1);
+         sub_5411(loc1);
+         sub_8246(loc1);
+@@ -1113,7 +1140,9 @@
+                 return;
+             }
+             if (g5 == 3) {
+-                if (GetCampaign().EventGetDifficultyLevel() > 1) {
++                // TWR (respawn mod): with HardModeRespawn = 1 (Mods\TWRespawn.ini) Hard is resurrected at
++                // a shrine like Easy/Normal instead of Game Over. Enemies stay Hard-strength.
++                if (GetCampaign().EventGetDifficultyLevel() > 1 && !(TWR_Feature("HardModeRespawn", TWR_DEF_HARD_RESPAWN))) {
+                     loc3.Translate("translateGameOver");
+                     GetPlayerInterface(g4).EndGame(loc3);
+                     return;

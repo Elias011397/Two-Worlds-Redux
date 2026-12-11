@@ -1,0 +1,563 @@
+TwoWorlds.exe (Steam Epic Edition v1.7, ITW exe + the patches in exe-patches.txt)
+4th booster slot per spell - byte-level patch table, classification, open points
+Generated 2026-12-10 by static analysis only (capstone); nothing was run.
+Script: tools\patch4slot.py <in.exe> <out.exe>  (verifies every original byte first)
+File offset (.text) = VA - 0x401000 + 0x400.  87 patch entries, 204 bytes changed, no code cave.
+
+TARGET LAYOUT
+  control index i = id - 0xB04; 0..2 spell cards; booster k (0..3) of spell s = 3 + 4*s + k
+  15 controls 0xB04..0xB12, labels 0xB18..0xB26 (label id = [dlg+0x154]=0xB18 + index)
+  dialog item array (stride 0xC8): 15*0xC8 = 0xBB8 bytes; booster item offset = 0x258 + s*0x320 + k*0xC8
+  hero data (unit+0x5A4 array of 3 x 0x28 records, booster array = growable at rec+0x14) is NOT changed.
+
+DESIGN NOTES
+  * cmp X,0xC -> 0xF and "mov ecx,3; idiv ecx" -> "mov ecx,4" (quotient = spell, remainder = k; operand is idx-3 >= 0).
+  * divide-by-3 via 0x55555556: replaced by "mov edx,ecx; sar edx,2; mov R,edx; nop..." (ecx = idx-3 >= 0).
+    The original left edx = quotient (high word) and R = quotient; the replacement leaves the same values in
+    edx and R; eax (low product) is no longer clobbered where R != eax - it was dead at every site (checked).
+    Interleaved instructions (mov ecx,[ebp+0x24]; push ecx; push 0) are kept, after the use of ecx.
+  * (spell,k)->index: original "lea ecx,[s+1]; lea eax,[edx+ecx*2]; add eax,ecx" (=k+3s+3) ->
+    "lea ecx,[s+1]; lea eax,[edx+ecx*4]; dec eax; nop" (=k+4s+3). ecx is overwritten before any further use at
+    all 5 sites. k-guard "cmp edx,2; ja" -> 3.
+  * fill booster loop: "cmp eax,0x60; jl" (eax = k*0x20) cannot take imm8 0x80 -> "cmp eax,0x7F; jle" (same length).
+  * 0x60a8c0 (drop target / pad focus filter): only "imul esi,esi,0x258"->0x320 and the k loop 3->4.
+    "lea edx,[esi+esi*2+3]" (0x60a96a) is deliberately LEFT (no cave needed): edx is used only for
+    "cmp edx,[ebp+0x1A4]; jge" + "add edx,1" in that loop, a bounds guard. With the old formula edx <= 3*2+3+3 = 12,
+    with the correct one <= 14; both are < 15 = item count, so the guard behaves identically. (Largest int3 run
+    in .text is 16 bytes, a cave would have needed 18.)
+
+PATCH TABLE (same-length, all in .text)
+
+[A game-logic booster limit]
+0x58fb16 file 0x18ef16  83ff03 -> 83ff04
+    old: cmp edi, 3
+    new: cmp edi, 4
+    before: jl 0x58fbaf | after: jge 0x58fbbb
+    why: CanPutCardOnSlot 0x58fa40: edi=[rec+0x1C] booster count
+0x5904b5 file 0x18f8b5  83fd03 -> 83fd04
+    old: cmp ebp, 3
+    new: cmp ebp, 4
+    before: jmp 0x5908ec | after: jge 0x590e15
+    why: PutCardFromInventory 0x5901c0: ebp=[rec+0x1C]
+0x591c19 file 0x191019  83f903 -> 83f904
+    old: cmp ecx, 3
+    new: cmp ecx, 4
+    before: jmp 0x5929d1 | after: jge 0x5929df
+    why: MoveBoosterBetweenSlots 0x591aa0: ecx=[dst rec+0x1C]
+0x664009 file 0x263409  83fe03 -> 83fe04
+    old: cmp esi, 3
+    new: cmp esi, 4
+    before: mov esi, dword ptr [ecx + eax + 0x1c] | after: lea edx, [ecx + eax]
+    why: AddMagicCard path 0x663ee0: esi=[rec+0x1C]
+
+[B fill 0x607dd0 (12 -> 15 items, 0x960 -> 0xBB8)]
+0x607e7f file 0x20727f  bf60090000 -> bfb80b0000
+    old: mov edi, 0x960
+    new: mov edi, 0xbb8
+    before: push 0x175 | after: call 0x79cb20
+    why: alloc size (reg arg to 0x79cb20)
+0x607e89 file 0x207289  6860090000 -> 68b80b0000
+    old: push 0x960
+    new: push 0xbb8
+    before: call 0x79cb20 | after: mov edi, eax
+    why: memset size
+0x607e95 file 0x207295  c74424240c000000 -> c74424240f000000
+    old: mov dword ptr [esp + 0x24], 0xc
+    new: mov dword ptr [esp + 0x24], 0xf
+    before: mov dword ptr [ebx + 4], edi | after: call 0x90c170
+    why: ctor loop count
+0x607eec file 0x2072ec  b80c000000 -> b80f000000
+    old: mov eax, 0xc
+    new: mov eax, 0xf
+    before: jne 0x607eb0 | after: mov dword ptr [ebx + 8], eax
+    why: count
+0x607efc file 0x2072fc  83ff0c -> 83ff0f
+    old: cmp edi, 0xc
+    new: cmp edi, 0xf
+    before: mov edi, dword ptr [ebx + 0xc] | after: jl 0x607fb0
+    why: capacity check
+0x607f08 file 0x207308  83ff0c -> 83ff0f
+    old: cmp edi, 0xc
+    new: cmp edi, 0xf
+    before: mov edi, dword ptr [ebx + 8] | after: jge 0x607f79
+    why: size check
+0x607f0d file 0x20730d  b80c000000 -> b80f000000
+    old: mov eax, 0xc
+    new: mov eax, 0xf
+    before: jge 0x607f79 | after: sub eax, edi
+    why: grow count
+0x607f6d file 0x20736d  c743080c000000 -> c743080f000000
+    old: mov dword ptr [ebx + 8], 0xc
+    new: mov dword ptr [ebx + 8], 0xf
+    before: jne 0x607f37 | after: jmp 0x60813b
+    why: set count
+0x607f7b file 0x20737b  83c7f4 -> 83c7f1
+    old: add edi, -0xc
+    new: add edi, -0xf
+    before: jle 0x607fa4 | after: add ecx, 0x960
+    why: shrink count
+0x607f7e file 0x20737e  81c160090000 -> 81c1b80b0000
+    old: add ecx, 0x960
+    new: add ecx, 0xbb8
+    before: add edi, -0xc | after: cmp edi, esi
+    why: shrink start ptr
+0x607fa4 file 0x2073a4  c743080c000000 -> c743080f000000
+    old: mov dword ptr [ebx + 8], 0xc
+    new: mov dword ptr [ebx + 8], 0xf
+    before: jne 0x607f8c | after: jmp 0x60813b
+    why: set count
+0x607fdd file 0x2073dd  83f80c -> 83f80f
+    old: cmp eax, 0xc
+    new: cmp eax, 0xf
+    before: add eax, edi | after: jle 0x607fea
+    why: realloc capacity
+0x607fea file 0x2073ea  c74424100c000000 -> c74424100f000000
+    old: mov dword ptr [esp + 0x10], 0xc
+    new: mov dword ptr [esp + 0x10], 0xf
+    before: jmp 0x607ff6 | after: mov edi, dword ptr [esp + 0x10]
+    why: realloc capacity
+0x60801b file 0x20741b  6860090000 -> 68b80b0000
+    old: push 0x960
+    new: push 0xbb8
+    before: call 0x79cb20 | after: mov edi, eax
+    why: memset size
+0x608027 file 0x207427  c74424200c000000 -> c74424200f000000
+    old: mov dword ptr [esp + 0x20], 0xc
+    new: mov dword ptr [esp + 0x20], 0xf
+    before: mov dword ptr [ebx + 4], edi | after: call 0x90c170
+    why: ctor loop count
+0x6080b1 file 0x2074b1  bf0c000000 -> bf0f000000
+    old: mov edi, 0xc
+    new: mov edi, 0xf
+    before: mov eax, dword ptr [ebx + 8] | after: sub edi, eax
+    why: count
+0x608131 file 0x207531  c743080c000000 -> c743080f000000
+    old: mov dword ptr [ebx + 8], 0xc
+    new: mov dword ptr [ebx + 8], 0xf
+    before: mov eax, dword ptr [esp + 0x10] | after: mov dword ptr [ebx + 0xc], eax
+    why: set count
+0x608354 file 0x207754  83f860 -> 83f87f
+    old: cmp eax, 0x60
+    new: cmp eax, 0x7f
+    before: add edi, 0xc8 | after: mov dword ptr [esp + 0x20], eax
+    why: booster loop bound 3*0x20 -> <=0x7F (4*0x20), paired with jl->jle
+0x60835b file 0x20775b  0f8c -> 0f8e
+    old: jl rel32 (opcode 0F 8C)
+    new: jle rel32 (opcode 0F 8E)
+    before: mov dword ptr [esp + 0x20], eax | after: (rel32 of same jcc)
+    why: jl -> jle (rel32 unchanged)
+0x608373 file 0x207773  81ff60090000 -> 81ffb80b0000
+    old: cmp edi, 0x960
+    new: cmp edi, 0xbb8
+    before: add dword ptr [esp + 0xc], 0x28 | after: mov dword ptr [esp + 0x24], edi
+    why: outer loop end (UI byte offset)
+
+[C label-count refresh 0x6083a0 (vt+0x5C)]
+0x6085f7 file 0x2079f7  833d9835b6000c -> 833d9835b6000f
+    old: cmp dword ptr [0xb63598], 0xc
+    new: cmp dword ptr [0xb63598], 0xf
+    before: mov dword ptr [esp + 0x18], ebp | after: jne 0x608783
+    why: saved-count array size
+0x60868a file 0x207a8a  c744242003000000 -> c744242004000000
+    old: mov dword ptr [esp + 0x20], 3
+    new: mov dword ptr [esp + 0x20], 4
+    before: mov dword ptr [esp + 0x1c], ebp | after: mov eax, dword ptr [0xb63594]
+    why: boosters per spell
+0x608776 file 0x207b76  83fb0c -> 83fb0f
+    old: cmp ebx, 0xc
+    new: cmp ebx, 0xf
+    before: add edx, 1 | after: mov dword ptr [esp + 0x10], edx
+    why: end index
+
+[D index -> (spell, k): idx<0xC and (idx-3)/3]
+0x6087ba file 0x207bba  83f80c -> 83f80f
+    old: cmp eax, 0xc
+    new: cmp eax, 0xf
+    before: jl 0x6087ce | after: jge 0x6087ce
+    why: upper bound of control index
+0x6087c3 file 0x207bc3  b903000000 -> b904000000
+    old: mov ecx, 3
+    new: mov ecx, 4
+    before: cdq  | after: idiv ecx
+    why: divisor for idiv (quot=spell, rem=k)
+0x608bc4 file 0x207fc4  83fe0c -> 83fe0f
+    old: cmp esi, 0xc
+    new: cmp esi, 0xf
+    before: jl 0x608c10 | after: jge 0x608c10
+    why: upper bound of control index
+0x608bd3 file 0x207fd3  b903000000 -> b904000000
+    old: mov ecx, 3
+    new: mov ecx, 4
+    before: lea eax, [esi - 3] | after: cdq 
+    why: divisor for idiv (quot=spell, rem=k)
+0x608dfa file 0x2081fa  83fe0c -> 83fe0f
+    old: cmp esi, 0xc
+    new: cmp esi, 0xf
+    before: ret 0x20 | after: jge 0x608f60
+    why: upper bound of control index
+0x608e09 file 0x208209  b903000000 -> b904000000
+    old: mov ecx, 3
+    new: mov ecx, 4
+    before: cdq  | after: idiv ecx
+    why: divisor for idiv (quot=spell, rem=k)
+0x608e55 file 0x208255  83fe0c -> 83fe0f
+    old: cmp esi, 0xc
+    new: cmp esi, 0xf
+    before: ret 0x20 | after: jge 0x608f60
+    why: upper bound of control index
+0x608e64 file 0x208264  b903000000 -> b904000000
+    old: mov ecx, 3
+    new: mov ecx, 4
+    before: cdq  | after: idiv ecx
+    why: divisor for idiv (quot=spell, rem=k)
+0x608eae file 0x2082ae  83fe0c -> 83fe0f
+    old: cmp esi, 0xc
+    new: cmp esi, 0xf
+    before: ret 0x20 | after: jge 0x608f60
+    why: upper bound of control index
+0x608ebd file 0x2082bd  b903000000 -> b904000000
+    old: mov ecx, 3
+    new: mov ecx, 4
+    before: cdq  | after: idiv ecx
+    why: divisor for idiv (quot=spell, rem=k)
+0x608ef6 file 0x2082f6  83ff0c -> 83ff0f
+    old: cmp edi, 0xc
+    new: cmp edi, 0xf
+    before: jl 0x608f0e | after: jge 0x608f0e
+    why: upper bound of control index
+0x608efe file 0x2082fe  b856555555f7e98bfac1ef1f03fa -> 8bd1c1fa028bfa90909090909090
+    old: mov eax, 0x55555556; imul ecx; mov edi, edx; shr edi, 0x1f; add edi, edx
+    new: mov edx, ecx; sar edx, 2; mov edi, edx; nop x7
+    before: lea ecx, [edi - 3] | after: jmp 0x608f1b
+    why: edi=(idx-3)/4; nonneg ecx=idx-3; edx=result as before
+0x608f36 file 0x208336  83fe0c -> 83fe0f
+    old: cmp esi, 0xc
+    new: cmp esi, 0xf
+    before: ret 0x20 | after: jge 0x608f60
+    why: upper bound of control index
+0x608f3f file 0x20833f  b903000000 -> b904000000
+    old: mov ecx, 3
+    new: mov ecx, 4
+    before: cdq  | after: idiv ecx
+    why: divisor for idiv (quot=spell, rem=k)
+0x60a940 file 0x209d40  b903000000 -> b904000000
+    old: mov ecx, 3
+    new: mov ecx, 4
+    before: cdq  | after: idiv ecx
+    why: divisor for idiv (quot=spell, rem=k)
+0x60ad99 file 0x20a199  83f80c -> 83f80f
+    old: cmp eax, 0xc
+    new: cmp eax, 0xf
+    before: jl 0x60adb0 | after: jge 0x60adb0
+    why: upper bound of control index
+0x60ada1 file 0x20a1a1  b856555555f7e98bc2c1e81f03c2 -> 8bd1c1fa028bc290909090909090
+    old: mov eax, 0x55555556; imul ecx; mov eax, edx; shr eax, 0x1f; add eax, edx
+    new: mov edx, ecx; sar edx, 2; mov eax, edx; nop x7
+    before: lea ecx, [eax - 3] | after: ret 
+    why: eax=(idx-3)/4 (FocusedControlToSpell 0x60ad60); nonneg ecx=idx-3; edx=result as before
+0x60bb8f file 0x20af8f  83fe0c -> 83fe0f
+    old: cmp esi, 0xc
+    new: cmp esi, 0xf
+    before: jl 0x60bbaa | after: jge 0x60bba7
+    why: upper bound of control index
+0x60bb97 file 0x20af97  b856555555f7e98bf2c1ee1f03f2 -> 8bd1c1fa028bf290909090909090
+    old: mov eax, 0x55555556; imul ecx; mov esi, edx; shr esi, 0x1f; add esi, edx
+    new: mov edx, ecx; sar edx, 2; mov esi, edx; nop x7
+    before: lea ecx, [esi - 3] | after: jmp 0x60bbaa
+    why: esi=(sel-3)/4 (dialog 8 [0x198]); nonneg ecx=idx-3; edx=result as before
+0x60bc76 file 0x20b076  83f80c -> 83f80f
+    old: cmp eax, 0xc
+    new: cmp eax, 0xf
+    before: jl 0x60bca1 | after: jge 0x60bca1
+    why: upper bound of control index
+0x60bc7e file 0x20b07e  b856555555f7e98bc2c1e81f03c2 -> 8bd1c1fa028bc290909090909090
+    old: mov eax, 0x55555556; imul ecx; mov eax, edx; shr eax, 0x1f; add eax, edx
+    new: mov edx, ecx; sar edx, 2; mov eax, edx; nop x7
+    before: lea ecx, [eax - 3] | after: mov edx, dword ptr [ebp + 0x24]
+    why: eax=(idx-3)/4 (drop from magic dlg); nonneg ecx=idx-3; edx=result as before
+0x60edbf file 0x20e1bf  83f80c -> 83f80f
+    old: cmp eax, 0xc
+    new: cmp eax, 0xf
+    before: jl 0x60edfa | after: jge 0x60edfa
+    why: upper bound of control index
+0x60edc7 file 0x20e1c7  b856555555f7e98b4d24518bc2c1e81f6a0003c2 -> 8bd1c1fa028bc28b4d24516a0090909090909090
+    old: mov eax, 0x55555556; imul ecx; mov ecx, dword ptr [ebp + 0x24]; push ecx; mov eax, edx; shr eax, 0x1f; push 0; add eax, edx
+    new: mov edx, ecx; sar edx, 2; mov eax, edx; mov ecx, dword ptr [ebp + 0x24]; push ecx; push 0; nop x7
+    before: lea ecx, [eax - 3] | after: push eax
+    why: eax=(idx-3)/4, keeps mov ecx,[ebp+24]/push ecx/push 0; nonneg ecx=idx-3; edx=result as before
+0x65551a file 0x25491a  83f80c -> 83f80f
+    old: cmp eax, 0xc
+    new: cmp eax, 0xf
+    before: jl 0x655545 | after: jge 0x655545
+    why: upper bound of control index
+0x655522 file 0x254922  b856555555f7e98bc2c1e81f03c2 -> 8bd1c1fa028bc290909090909090
+    old: mov eax, 0x55555556; imul ecx; mov eax, edx; shr eax, 0x1f; add eax, edx
+    new: mov edx, ecx; sar edx, 2; mov eax, edx; nop x7
+    before: lea ecx, [eax - 3] | after: mov edx, dword ptr [ebp + 0x24]
+    why: eax=(idx-3)/4 (X inventory drop); nonneg ecx=idx-3; edx=result as before
+0x6561a4 file 0x2555a4  83f80c -> 83f80f
+    old: cmp eax, 0xc
+    new: cmp eax, 0xf
+    before: jl 0x6561b8 | after: jge 0x6561b8
+    why: upper bound of control index
+0x6561ad file 0x2555ad  b903000000 -> b904000000
+    old: mov ecx, 3
+    new: mov ecx, 4
+    before: cdq  | after: idiv ecx
+    why: divisor for idiv (quot=spell, rem=k)
+0x656234 file 0x255634  83fe0c -> 83fe0f
+    old: cmp esi, 0xc
+    new: cmp esi, 0xf
+    before: jl 0x656258 | after: jge 0x656258
+    why: upper bound of control index
+0x65623d file 0x25563d  b903000000 -> b904000000
+    old: mov ecx, 3
+    new: mov ecx, 4
+    before: cdq  | after: idiv ecx
+    why: divisor for idiv (quot=spell, rem=k)
+0x6562de file 0x2556de  83fe0c -> 83fe0f
+    old: cmp esi, 0xc
+    new: cmp esi, 0xf
+    before: ret 0x20 | after: jge 0x6563d9
+    why: upper bound of control index
+0x6562eb file 0x2556eb  b903000000 -> b904000000
+    old: mov ecx, 3
+    new: mov ecx, 4
+    before: cdq  | after: idiv ecx
+    why: divisor for idiv (quot=spell, rem=k)
+0x656330 file 0x255730  83fe0c -> 83fe0f
+    old: cmp esi, 0xc
+    new: cmp esi, 0xf
+    before: ret 0x20 | after: jge 0x6563d9
+    why: upper bound of control index
+0x65633d file 0x25573d  b903000000 -> b904000000
+    old: mov ecx, 3
+    new: mov ecx, 4
+    before: cdq  | after: idiv ecx
+    why: divisor for idiv (quot=spell, rem=k)
+0x65636f file 0x25576f  83ff0c -> 83ff0f
+    old: cmp edi, 0xc
+    new: cmp edi, 0xf
+    before: jl 0x656387 | after: jge 0x656387
+    why: upper bound of control index
+0x656377 file 0x255777  b856555555f7e98bfac1ef1f03fa -> 8bd1c1fa028bfa90909090909090
+    old: mov eax, 0x55555556; imul ecx; mov edi, edx; shr edi, 0x1f; add edi, edx
+    new: mov edx, ecx; sar edx, 2; mov edi, edx; nop x7
+    before: lea ecx, [edi - 3] | after: jmp 0x656394
+    why: edi=(idx-3)/4 (X drop); nonneg ecx=idx-3; edx=result as before
+0x6563af file 0x2557af  83fe0c -> 83fe0f
+    old: cmp esi, 0xc
+    new: cmp esi, 0xf
+    before: ret 0x20 | after: jge 0x6563d9
+    why: upper bound of control index
+0x6563b8 file 0x2557b8  b903000000 -> b904000000
+    old: mov ecx, 3
+    new: mov ecx, 4
+    before: cdq  | after: idiv ecx
+    why: divisor for idiv (quot=spell, rem=k)
+0x656eca file 0x2562ca  83ff0c -> 83ff0f
+    old: cmp edi, 0xc
+    new: cmp edi, 0xf
+    before: jl 0x656f02 | after: jge 0x656f02
+    why: upper bound of control index
+0x656ee7 file 0x2562e7  b903000000 -> b904000000
+    old: mov ecx, 3
+    new: mov ecx, 4
+    before: cdq  | after: idiv ecx
+    why: divisor for idiv (quot=spell, rem=k)
+0x656fcf file 0x2563cf  83ff0c -> 83ff0f
+    old: cmp edi, 0xc
+    new: cmp edi, 0xf
+    before: jl 0x657007 | after: jge 0x657007
+    why: upper bound of control index
+0x656fec file 0x2563ec  b903000000 -> b904000000
+    old: mov ecx, 3
+    new: mov ecx, 4
+    before: cdq  | after: idiv ecx
+    why: divisor for idiv (quot=spell, rem=k)
+0x658fce file 0x2583ce  83f80c -> 83f80f
+    old: cmp eax, 0xc
+    new: cmp eax, 0xf
+    before: jl 0x658ff8 | after: jge 0x658ff8
+    why: upper bound of control index
+0x658fd6 file 0x2583d6  b856555555f7e98b4d248bc2c1e81f03c2 -> 8bd1c1fa028bc28b4d2490909090909090
+    old: mov eax, 0x55555556; imul ecx; mov ecx, dword ptr [ebp + 0x24]; mov eax, edx; shr eax, 0x1f; add eax, edx
+    new: mov edx, ecx; sar edx, 2; mov eax, edx; mov ecx, dword ptr [ebp + 0x24]; nop x7
+    before: lea ecx, [eax - 3] | after: push eax
+    why: eax=(idx-3)/4, keeps mov ecx,[ebp+24]; nonneg ecx=idx-3; edx=result as before
+
+[E (spell, k) -> index 3+3s+k  ->  3+4s+k]
+0x609599 file 0x208999  8d044a -> 8d048a
+    old: lea eax, [edx + ecx*2]
+    new: lea eax, [edx + ecx*4]
+    before: lea ecx, [edi + 1] | after: add eax, ecx
+    why: ecx=s+1: eax=k+4(s+1)
+0x60959c file 0x20899c  03c1 -> 4890
+    old: add eax, ecx
+    new: dec eax; nop
+    before: lea eax, [edx + ecx*2] | after: cmp edi, 2
+    why: dec eax -> k+4s+3 (ecx dead afterwards)
+0x6095a7 file 0x2089a7  83fa02 -> 83fa03
+    old: cmp edx, 2
+    new: cmp edx, 3
+    before: ja 0x60985d | after: ja 0x60985d
+    why: k <= 3
+0x6098a9 file 0x208ca9  8d044a -> 8d048a
+    old: lea eax, [edx + ecx*2]
+    new: lea eax, [edx + ecx*4]
+    before: lea ecx, [edi + 1] | after: add eax, ecx
+    why: ecx=s+1: eax=k+4(s+1)
+0x6098ac file 0x208cac  03c1 -> 4890
+    old: add eax, ecx
+    new: dec eax; nop
+    before: lea eax, [edx + ecx*2] | after: cmp edi, 2
+    why: dec eax -> k+4s+3 (ecx dead afterwards)
+0x6098b7 file 0x208cb7  83fa02 -> 83fa03
+    old: cmp edx, 2
+    new: cmp edx, 3
+    before: ja 0x609b6d | after: ja 0x609b6d
+    why: k <= 3
+0x609eba file 0x2092ba  8d044a -> 8d048a
+    old: lea eax, [edx + ecx*2]
+    new: lea eax, [edx + ecx*4]
+    before: lea ecx, [edi + 1] | after: add eax, ecx
+    why: ecx=s+1: eax=k+4(s+1)
+0x609ebd file 0x2092bd  03c1 -> 4890
+    old: add eax, ecx
+    new: dec eax; nop
+    before: lea eax, [edx + ecx*2] | after: cmp edi, 2
+    why: dec eax -> k+4s+3 (ecx dead afterwards)
+0x609ec8 file 0x2092c8  83fa02 -> 83fa03
+    old: cmp edx, 2
+    new: cmp edx, 3
+    before: ja 0x60a193 | after: ja 0x60a193
+    why: k <= 3
+0x60a55e file 0x20995e  8d044a -> 8d048a
+    old: lea eax, [edx + ecx*2]
+    new: lea eax, [edx + ecx*4]
+    before: mov ebp, dword ptr [esp + 0xf8] | after: push esi
+    why: ecx=s+1: eax=k+4(s+1)
+0x60a562 file 0x209962  03c1 -> 4890
+    old: add eax, ecx
+    new: dec eax; nop
+    before: push esi | after: cmp ebx, 2
+    why: dec eax -> k+4s+3 (ecx dead afterwards)
+0x60a56e file 0x20996e  83fa02 -> 83fa03
+    old: cmp edx, 2
+    new: cmp edx, 3
+    before: ja 0x60a89c | after: ja 0x60a89c
+    why: k <= 3
+0x656957 file 0x255d57  8d044a -> 8d048a
+    old: lea eax, [edx + ecx*2]
+    new: lea eax, [edx + ecx*4]
+    before: lea ecx, [ebp + 1] | after: push esi
+    why: ecx=s+1: eax=k+4(s+1)
+0x65695b file 0x255d5b  03c1 -> 4890
+    old: add eax, ecx
+    new: dec eax; nop
+    before: push esi | after: cmp ebp, 2
+    why: dec eax -> k+4s+3 (ecx dead afterwards)
+0x656967 file 0x255d67  83fa02 -> 83fa03
+    old: cmp edx, 2
+    new: cmp edx, 3
+    before: ja 0x656bb6 | after: ja 0x656bb6
+    why: k <= 3
+
+[F drop target 0x60a8c0 (vt+0x70, also pad focus filter)]
+0x60a96e file 0x209d6e  69f658020000 -> 69f620030000
+    old: imul esi, esi, 0x258
+    new: imul esi, esi, 0x320
+    before: lea edx, [esi + esi*2 + 3] | after: cmp edx, dword ptr [ebp + 0x1a4]
+    why: spell group stride 3*0xC8 -> 4*0xC8
+0x60a9c0 file 0x209dc0  83f803 -> 83f804
+    old: cmp eax, 3
+    new: cmp eax, 4
+    before: add edx, 1 | after: jl 0x60a974
+    why: loop over k
+
+
+CLASSIFICATION OF REGEX HITS 0x5E0000-0x670000 (by function)
+RELEVANT (all patched above):
+  0x607dd0 fill (vt+0x94, both classes) - all 0xC/0x960/0x60 hits; 0x608149 "mov [esp+24],0x258" = first booster
+           item offset, stays valid (NOT changed).
+  0x6083a0 label refresh (vt+0x5C): 0x6085f7, 0x60868a ("mov [esp+20],3", found in 2nd pass), 0x608776.
+           0x60860e "mov ebp,0x258" = first booster offset, unchanged.
+  0x6087a0 (vt+0x98 PC, tooltip slot/k), 0x608b70 (vt+0xA0 PC, activate), 0x608d60 (vt+0x90 PC, drop):
+           all 0xC bounds, idiv divisors, 0x55555556 at 0x608efe.
+  0x60a8c0 (vt+0x70 both classes: drop acceptance AND pad-navigation focus filter): 0x60a940, 0x60a96e, 0x60a9c0.
+  0x60ad60 FocusedControl->spell (called from 0x60c41b/0x60c42c PC inventory, 0x655b1b/0x655b2c X inventory).
+  0x60bb10 (class 0x9d511c vt+0xA4: reads magic dialog (type 8) [dlg+0x198] hover index).
+  0x60bbd0 (0x9d511c vt+0x90), 0x60ec20 (0x9d5230 vt+0x3C), 0x6554a0 (vtable slot 0x9d7a14, X class), 0x658f10 (0x9d74dc vt+0x90):
+           drop handlers of other screens whose source dialog type == 8; source index [ebp+0x18] -> spell.
+  0x656190 (vt+0x98 X), 0x656200 (vt+0xA0 X), 0x656270 (vt+0x90 X), 0x656e80 (vt+0x74 both: pad A/X/B events):
+           0xC bounds + idiv/0x55555556 (0x656377). In 0x656e80 only 0x656eca/0x656fcf are indices;
+           0x656e97 cmp eax,0xd / 0x656f1a cmp eax,0xb / 0x656f8f cmp eax,0xc / 0x657012 are EVENT CODES - NOT.
+  0x609570, 0x609880, 0x609e90, 0x60a530, 0x656930: (spell,k)->index (found by 2nd pass, "lea eax,[edx+ecx*2]").
+  Game logic: 0x58fb16, 0x5904b5, 0x591c19, 0x664009 (each compares the booster array count [rec+0x1C]; re-verified).
+RELEVANT but unchanged (spell-only, index 0..2 or spell slot 0..2):
+  0x608c20/0x608cb0 loops 0xB04..0xB06 (cmp 0xB07); 0x60aa30 "cmp edx,2" (vt+0x78); "cmp X,3" spell/booster
+  split everywhere; 0x608f70/0x609270/0x609b90/0x6563f0/0x60a1b0 "cmp X,2" = spell slot; 0x609ee4 cmp ebp,2 = target
+  spell. Data-driven via [dlg+0x1A4]: 0x60aa80, 0x60aaf0, 0x60ac20, 0x608830, 0x608ad0, 0x657080, base class
+  0x5f3dc5.. (render), 0x5f4080/0x5f4110.. (control id -> index), 0x5f47c0.
+NOT RELEVANT:
+  [reg+0x258] field accesses: 0x5e4c70..0x5e7ee0, 0x602240 (other dialog ctor), 0x603f50, 0x6079e0, 0x607b60,
+     0x607be0 (other class, field +0x258), 0x6337f0, 0x633930, 0x633a70, 0x638970, 0x641a70, 0x643260, 0x6464d0,
+     0x646eb0, 0x660060, 0x6624e0, 0x6660c0, 0x66a5a0, 0x66a970, 0x66cce0, 0x66e670, 0x628480/0x628680 (float field).
+  [reg+0x12c] fields: 0x5e7670, 0x5e7ee0, 0x5e9a20, 0x5ea0c0, 0x5ec760, 0x5ef8c0, 0x5f00a0, 0x5f0960, 0x5f0a20,
+     0x5f1920, 0x5f1fa0, 0x5fe900, 0x60d3c0, 0x620070, 0x621150, 0x621270, 0x621620, 0x64d900, 0x65ea90.
+  "cmp eax,0xc" = UI event/message code (eax=[ebp+0xC] message): 0x5fa7d0, 0x5fce90, 0x601190, 0x60c3c0,
+     0x615cd0, 0x62cbc0, 0x64bc60, 0x64d090, 0x64f0f0, 0x653140, 0x655ac0.
+  0x61c4a0: PC dialog factory switch (type-2 <= 0xC). 0x625570 / 0x625d30: loops over 12 entries of other
+     arrays (stride 0x18 / call 0x564ff0). 0x62b150 (0x62c8f7): /3 of a layout width, unrelated.
+  byte/word compares: 0x638320, 0x638970, 0x63af20, 0x63af60, 0x6400d0, 0x640180, 0x642100, 0x645920, 0x647dd0
+     (cmp al/cl,0xc); 0x63efe0, 0x63f730 (cmp ax,0x60); 0x66f6e0 (action codes 0x60..); 0x617ce0 (sub esp,0x60).
+  "cmp eax,9" at 0x608e36/0x6562bf/0x60efd7/0x65906a = dialog type 9 (0x9d511c class) - NOT.
+  Second-pass searches with no further hits: imul r,r,3; lea r,[r+r*2] (only 0x60a96a); 0xB0F/0xB12 immediates;
+  0x12C as half-offset; tables indexed by control index (none - per-index data is the 0xC8 item array and the
+  label-count array at 0xb63594, both sized from [dlg+0x1A4]).
+
+GAMEPAD / FOCUS NAVIGATION (confirmed geometric, no table)
+  * UI manager (vtable 0x9d5554) handles pad direction events 0x10..0x13 (0x61f3a0 -> 0x61f4b1) by calling
+    0x61f0c0: for every visible dialog ([mgr+0xF0] list) and every control ([dlg+0xC]/[dlg+0x10]) it skips
+    the focused control, asks the owning dialog vt+0x70(ctrlId, 1) whether the control is selectable, then scores
+    current rect vs candidate rect ([ctrl+0x20..0x2C]) for the stick/D-pad direction via mgr vt+0x144
+    (0x6fe190 -> 0x6fe1e0: rect centres, PtInRect, direction sector via 0x7c1570) and focuses the best one
+    (vt+0x174). Neighbouring panels (IDD_ITEMS_MAGICINVENTORY etc.) take part in the same search.
+  * So focus order comes only from the control rectangles in Dialogs.rc - no neighbour table, no tab order,
+    no per-index switch. Nothing to patch beyond vt+0x70 = 0x60a8c0 (patched).
+  * Selectable rule (0x60a8c0): nothing held -> only NON-EMPTY slots are focusable (empty booster sockets are
+    skipped, same as stock). Holding a spell card -> spell controls the card may go to; holding a booster ->
+    exactly one booster control of each spell (the stack with the same item, else the first empty k), so the
+    k=3 socket is reachable only when it is that target.
+  * Initial focus / "pick up from inventory" (0x60aa80, 0x60aaf0) iterate controls in index order up to
+    [dlg+0x1A4] - order 0..14 = Dialogs.rc index order, fine.
+
+DIALOGS.RC DEPENDENCIES BEYOND IDS
+  * Only IDs matter: index = id-0xB04, label = 0xB18+index. Statement order/tab order is not used by the code
+    paths found. Labels are never focus targets: 0x60a8c0 returns 0 for id-0xB04 >= [dlg+0x1A4] (0x60a8de), and label ids start at 0xB18;
+    the base class addresses them by id only (0xB18+index).
+  * mod\ui4\Interface\Dialogs.rc already follows the stride-4 order (spell 0 grid 3..6 below card 0, spell 1
+    grid 7..10 above card 1, spell 2 grid 11..14 below card 2).
+
+GAMEINTERFACE(X).DAT
+  * Both files contain a record for dialog 15634 (GameInterface.dat file offset 156425, X: 155388):
+      dword id=15634, dword -1, 4 dwords 0, dword count=15, then count x 16-byte entries {ctrlId, styleId, 0, 0}:
+      2820..2831 -> style 195 (card-slot button), 2840..2842 -> style 145 (spell labels). No geometry (zeros).
+    Records are count-prefixed and sequential (a walk from offset 151921 / 150884 through 35 records ends exactly
+    at EOF); no absolute offsets to these records were found.
+  * Needed: add {2832,195,0,0}, {2833,195,0,0}, {2834,195,0,0} (insert 48 bytes, e.g. after the 2831 entry at
+    156617+16 / 155580+16) and set count 15 -> 18 (at 156449 / 155412) in BOTH files. Booster labels 2843+ have no
+    entry today, so none needed for 2852..2854. Not yet verified how the loader treats a missing entry (the
+    buttons might simply be drawn unstyled) or whether something else in the file counts bytes.
+
+OPEN / TO TEST IN GAME (cannot be verified statically)
+  1. Load an old save: 3 boosters show at k=0..2 of each grid, spell cards in place.
+  2. Drag 4 different booster kinds onto one spell (mouse): all 4 accepted, 4th lands at k=3, counts/labels update;
+     a 5th kind is rejected; dragging a same-kind booster stacks; drag a booster from k=3 back to inventory and to
+     another spell; tooltips on all 15 sockets show the right card.
+  3. Pad (EnablePad=1, GameInterfaceX.dat): D-pad/stick moves through spell card -> its 2x2 grid -> other spells
+     and into/out of the magic inventory; pick a booster in the inventory and check the highlighted target socket
+     (incl. k=3) is reachable and the drop goes to the right spell; A/X/B on k=3 sockets.
+  4. Spell effect uses all 4 boosters (scripts loop to GetPowerUpMagicCardOnSlotCount; nothing capped at 3).
+  5. Multiplayer: all peers need the patched exe (limit check runs in the command handlers).
+  6. Save with 4 boosters, reload in patched exe (format is count-prefixed, expected fine).

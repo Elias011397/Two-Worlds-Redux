@@ -1,0 +1,1388 @@
+// =====================================================================================
+//  TW Respawn - item and magic rules (used by the RPG rules script, RPGCompute)
+//
+//  Elemental jewels: a jewel's value is applied one percent at a time, each percent
+//  worth more or less depending on how much elemental damage the weapon already has:
+//  100% of it on a weapon with none, falling evenly to JewelFloor% (10) at
+//  JewelFloorAt% (2500) elemental damage, and JewelFloor% from there on. So the
+//  result depends only on the total jewel value put in - five 10% jewels do what one
+//  50% jewel does - and a jewel is never wasted (a 50% jewel still gives +5 at the floor).
+//
+//  Merging weapons: the weaker weapon's elemental percent goes onto the stronger one
+//  at half value (as unmodded), but on the same curve once that drops below half.
+//
+//  Weapon/armour class: each class adds +20% (classes 2-5), +10% (6-10) and, unmodded,
+//  only +5% above 10; here the classes above 10 add ClassFloor% (10).
+//
+//  Staffs: the held staff's elemental melee damage boosts the spells of the school of that
+//  element (a fire staff fire spells, ...) by 1% per StaffDamagePerSpellPercent (10) points; staffs
+//  take only their school's jewel. Booster cards keep working past 5 of a kind, stacked spell
+//  cards make spells cost compounding extra mana, and summons grow with skill, cards and
+//  staff class (see TWRespawn.ini, [Magic]).
+//
+//  Nothing here adds script variables (the script's variable block keeps its size).
+// =====================================================================================
+#ifndef TWR_ITEMS_ECH
+#define TWR_ITEMS_ECH
+
+// ---- settings cache ----------------------------------------------------------------------------
+// The rules here run many times a second (a spell's mana cost, every hit's damage), too often to read
+// the settings file each time. A value read from the file is kept on the campaign (as an attribute) and
+// read from the file again after TWR_CACHE_TICKS of play, so edits to the file still apply within seconds.
+#define TWR_CACHE_TICKS 150      // 5 seconds
+
+function int TWR_C(string strKey, int nDefault)
+{
+    string strT;
+    string strV;
+    int nNow;
+    int nT;
+    int nV;
+    if (GetCampaign() == null) return TWR_Value(strKey, nDefault);
+    nNow = GetCampaign().GetGameTick() + 1;            // + 1: 0 means "not read yet"
+    strT.Format("TWRt%s", strKey);
+    strV.Format("TWRv%s", strKey);
+    nT = 0;
+    GetCampaign().GetAttribute(strT, nT);
+    if (nT > 0 && nNow >= nT && nNow - nT < TWR_CACHE_TICKS)
+    {
+        nV = nDefault;
+        GetCampaign().GetAttribute(strV, nV);
+        return nV;
+    }
+    nV = TWR_Value(strKey, nDefault);
+    GetCampaign().SetAttribute(strT, nNow);
+    GetCampaign().SetAttribute(strV, nV);
+    return nV;
+}
+
+// A feature is on when both the master switch and its own switch are on (cached).
+function int TWR_CF(string strKey, int nDefault)
+{
+    if (!TWR_C("Enabled", TWR_DEF_ENABLED)) return 0;
+    if (TWR_C(strKey, nDefault)) return 1;
+    return 0;
+}
+
+// Worth of the next 1% of jewel value, in 1/100 percent (10000 = full), at nMilli
+// (current elemental percent x 1000).
+function int TWR_JewelWorth(int nMilli, int nFloor, int nFloorAt)
+{
+    if (nMilli >= nFloorAt * 1000) return nFloor * 100;
+    return 10000 - ((100 - nFloor) * nMilli) / (nFloorAt * 10);
+}
+
+// Elemental percent after adding nValue percent of jewel value to nCurrent, each 1% worth
+// at most nCapBP (1/100 percent; 10000 = jewels, 5000 = merged weapons).
+function int TWR_AddElemental(int nCurrent, int nValue, int nCapBP)
+{
+    int nFloor, nFloorAt, nMilli, nWorth, nStep;
+
+    if (nValue <= 0) return nCurrent;
+    if (nCurrent < 0) nCurrent = 0;
+    nFloor = TWR_C("JewelFloor", TWR_DEF_JEWEL_FLOOR);
+    nFloorAt = TWR_C("JewelFloorAt", TWR_DEF_JEWEL_FLOOR_AT);
+    if (nFloor < 1) nFloor = 1;
+    if (nFloor > 100) nFloor = 100;
+    if (nFloorAt < 1) nFloorAt = 1;
+    if (nFloorAt > 20000) nFloorAt = 20000;
+
+    nMilli = nCurrent * 1000;
+    for (nStep = 0; nStep < nValue; nStep++)
+    {
+        nWorth = TWR_JewelWorth(nMilli, nFloor, nFloorAt);
+        if (nWorth > nCapBP) nWorth = nCapBP;
+        if (nMilli >= nFloorAt * 1000)
+        {
+            // past the floor point every remaining percent is worth the same
+            nMilli += (nValue - nStep) * nWorth / 10;
+            break;
+        }
+        nMilli += nWorth / 10;
+    }
+    return (nMilli + 500) / 1000;
+}
+
+// Percent of the base value a weapon/armour of class nMultiplied gets (unmodded rule, with the
+// per-class gain above class 10 raised from 5 to ClassFloor).
+function int TWR_ClassPercent(int nMultiplied)
+{
+    int nFloor;
+    if (nMultiplied <= 5) return 80 + 20 * nMultiplied;
+    if (nMultiplied <= 10) return 130 + 10 * nMultiplied;
+    nFloor = 5;
+    if (TWR_C("Enabled", TWR_DEF_ENABLED))
+    {
+        nFloor = TWR_C("ClassFloor", TWR_DEF_CLASS_FLOOR);
+        if (nFloor < 0) nFloor = 0;
+    }
+    return 230 + nFloor * (nMultiplied - 10);
+}
+
+function int TWR_SchoolElement(int nSchool);
+function void TWR_HeldStaffFix(unit pUnit);
+
+// The rules script's weapon damage of one damage type (defined in RPGCompute; for an element it is the weapon's
+// level damage x class x elemental percent, the number the item tooltip shows).
+function int sub_6159(unit a1, EquipmentValues a2, WeaponParams a3, int a4, int a5, int a6, int a7);
+
+// Elemental melee damage (of its school's element: its own plus its jewel's) of the staff in pUnit's hand
+// (0 without a staff or without elemental damage).
+function int TWR_StaffElementDamage(unit pUnit)
+{
+    EquipmentValues wVal;
+    WeaponParams wPar;
+    int nElement;
+    if (pUnit == null) return 0;
+    wVal = pUnit.GetWeaponValuesOnSlot(eSlotRightHand);
+    wPar = pUnit.GetWeaponParamsOnSlot(eSlotRightHand);
+    if (wVal == null || wPar == null) return 0;
+    if (wPar.GetType() != eEqTypeMagicClub) return 0;
+    nElement = wVal.GetWeaponExtraDamageType();
+    if (nElement < 3 || nElement > 7) return 0;
+    return sub_6159(pUnit, wVal, wPar, nElement, 100, 0, 1);
+}
+
+// Spell damage from nDamage points of a staff's elemental melee damage, in HUNDREDTHS of a percent (the scripts
+// have no floats): 1% per StaffDamagePerSpellPercent (10) points, so 131 points = 1310 = +13.10%.
+function int TWR_StaffDamageToSpellPercent(int nDamage)
+{
+    int nPer;
+    if (nDamage <= 0) return 0;
+    if (!TWR_CF("StaffSpellBonus", TWR_DEF_STAFF_SPELLS)) return 0;
+    nPer = TWR_C("StaffDamagePerSpellPercent", TWR_DEF_STAFF_DMG_PER_PCT);
+    if (nPer < 1) return 0;
+    return nDamage * 100 / nPer;
+}
+
+// nValue raised by nHundredths hundredths of a percent (1310 = +13.10%), rounded, without overflowing.
+function int TWR_AddHundredths(int nValue, int nHundredths)
+{
+    if (nHundredths <= 0) return nValue;
+    return nValue + (nValue / 100) * nHundredths / 100 + ((nValue % 100) * nHundredths + 5000) / 10000;
+}
+
+// Extra damage, in hundredths of a percent, the held staff gives spells of school nSchool (0 = none): a staff whose
+// element is that school's adds 1% per StaffDamagePerSpellPercent points of its elemental melee damage.
+function int TWR_StaffSpellBonus(unit pUnit, int nSchool)
+{
+    EquipmentValues wVal;
+    if (pUnit == null) return 0;
+    if (!pUnit.IsHeroUnit()) return 0;
+    TWR_HeldStaffFix(pUnit);
+    wVal = pUnit.GetWeaponValuesOnSlot(eSlotRightHand);
+    if (wVal == null) return 0;
+    if (wVal.GetWeaponExtraDamageType() != TWR_SchoolElement(nSchool)) return 0;
+    return TWR_StaffDamageToSpellPercent(TWR_StaffElementDamage(pUnit));
+}
+
+// ---- schools ----------------------------------------------------------------------------
+// Element of a magic school (0 Air, 1 Fire, 2 Water, 3 Earth, 4 Necromancy) = its jewel. As the game's own
+// spells and staffs: Earth spells (Magic Hammer, Spikes) hit with spirit, Necromancy spells (Poison Dart, Poison
+// Cloud, Dead Hands) and Necro staffs with poison.
+function int TWR_SchoolElement(int nSchool)
+{
+    if (nSchool == 0) return eDamageElectric;
+    if (nSchool == 1) return eDamageFire;
+    if (nSchool == 2) return eDamageCold;
+    if (nSchool == 3) return eDamageSpirit;
+    return eDamagePoison;
+}
+
+// ---- booster cards ------------------------------------------------------------------------
+// Strength of nCount stacked booster cards of one kind (damage, mana saver, duration), in tenths
+// of one card: unmodded 10, 15, 19, 22, 25 and nothing more from the 6th card; here each card
+// past the 5th adds BoosterStepAfter5 percent of one card (30 = +0.3 card).
+function int TWR_BoosterTenths(int nCount)
+{
+    int nStep;
+    if (nCount < 2) return 10;
+    if (nCount == 2) return 15;
+    if (nCount == 3) return 19;
+    if (nCount == 4) return 22;
+    if (nCount == 5) return 25;
+    if (!TWR_C("Enabled", TWR_DEF_ENABLED)) return 25;
+    nStep = TWR_C("BoosterStepAfter5", TWR_DEF_BOOSTER_STEP);
+    if (nStep <= 0) return 25;
+    return 25 + (nStep * (nCount - 5)) / 10;
+}
+
+// ---- mana -----------------------------------------------------------------------------------
+// Mana cost nMana of a spell with nCardCnt stacked spell cards: every card past the first
+// multiplies it by another (100 + ManaPerCard)%.
+function int TWR_StackedMana(int nMana, int nCardCnt)
+{
+    int nPct, m, i;
+    if (nCardCnt < 2 || nMana <= 0) return nMana;
+    if (!TWR_C("Enabled", TWR_DEF_ENABLED)) return nMana;
+    nPct = TWR_C("ManaPerCard", TWR_DEF_MANA_PER_CARD);
+    if (nPct <= 0) return nMana;
+    if (nPct > 100) nPct = 100;
+    m = nMana * 100;
+    for (i = 1; i < nCardCnt; i++)
+    {
+        m += m * nPct / 100;
+        if (m > 20000000) return 200000;     // far beyond any mana pool
+    }
+    return m / 100;
+}
+
+// ---- summons ----------------------------------------------------------------------------------
+// Right-hand staff's class (1 = not merged), 0 without a staff.
+function int TWR_StaffClass(unit pUnit)
+{
+    EquipmentValues wVal;
+    WeaponParams wPar;
+    wVal = pUnit.GetWeaponValuesOnSlot(eSlotRightHand);
+    wPar = pUnit.GetWeaponParamsOnSlot(eSlotRightHand);
+    if (wVal == null || wPar == null) return 0;
+    if (wPar.GetType() != eEqTypeMagicClub) return 0;
+    if (wVal.GetMultiplied() > 50) return 50;      // merges past 50 (MergeUnlimited) don't grow summons further
+    return wVal.GetMultiplied();
+}
+
+// Summon level after the mod's additions. nBase = the unmodded level (ring x 5 + summon-level
+// boosters + Summoning Aura), nSkill = school skill incl. spell-level boosters, nRequired = the
+// card's required skill, nCardCnt = stacked spell cards.
+function int TWR_SummonLevel(unit pUnit, int nBase, int nSkill, int nRequired, int nCardCnt)
+{
+    int nLevel, nAdd, nClass, nFloor, nAbove, nHero;
+    if (!pUnit.IsHeroUnit()) return nBase;
+    if (!TWR_CF("SummonScaling", TWR_DEF_SUMMON_SCALING)) return nBase;
+    nAdd = 0;
+    if (nSkill > nRequired) nAdd += (nSkill - nRequired) * TWR_C("SummonLevelsPerSkill", TWR_DEF_SUMMON_PER_SKILL);
+    if (nCardCnt > 1) nAdd += (nCardCnt - 1) * TWR_C("SummonLevelsPerCard", TWR_DEF_SUMMON_PER_CARD);
+    nClass = TWR_StaffClass(pUnit);
+    if (nClass > 1) nAdd += (nClass - 1) * TWR_C("SummonLevelsPerStaffClass", TWR_DEF_SUMMON_PER_CLASS);
+    if (nAdd < 0) nAdd = 0;
+    nLevel = nBase + nAdd;
+
+    nHero = pUnit.GetUnitLevel();
+    nFloor = TWR_C("SummonMinPercentOfHeroLevel", TWR_DEF_SUMMON_HERO_FLOOR);
+    if (nFloor > 0 && nLevel < nHero * nFloor / 100) nLevel = nHero * nFloor / 100;
+
+    nAbove = TWR_C("SummonMaxLevelsAboveHero", TWR_DEF_SUMMON_MAX_ABOVE);
+    if (nAbove >= 0 && nLevel > nHero + nAbove) nLevel = nHero + nAbove;
+    if (nLevel < nBase) nLevel = nBase;      // never weaker than unmodded
+    return nLevel;
+}
+
+// Damage/protection bonus (percent) of a summon from nLevelCards spell-level booster cards:
+// SummonBoostPerCard (10) for each of the first 5 cards, SummonBoostPerCardAfter5 (5) for each
+// card after that - never stops growing.
+function int TWR_SummonBoost(int nLevelCards)
+{
+    int nFirst, nAfter;
+    if (nLevelCards <= 0) return 0;
+    if (!TWR_CF("SummonScaling", TWR_DEF_SUMMON_SCALING)) return 0;
+    nFirst = TWR_C("SummonBoostPerCard", TWR_DEF_SUMMON_BOOST);
+    nAfter = TWR_C("SummonBoostPerCardAfter5", TWR_DEF_SUMMON_BOOST_AFTER5);
+    if (nFirst < 0) nFirst = 0;
+    if (nAfter < 0) nAfter = 0;
+    if (nLevelCards <= 5) return nLevelCards * nFirst;
+    return 5 * nFirst + (nLevelCards - 5) * nAfter;
+}
+
+// Applies a summon's stored bonus (attribute "TWRB", percent) to its protections. Called at the end
+// of the unit value recalculation, which starts from scratch each time, so it never piles up.
+// Protections the creature lacks get SummonFlatProtectPerLevel x level x bonus / 100 instead.
+function void TWR_ApplySummonProtect(unit pUnit, UnitValues unVal, int nProtectCnt)
+{
+    int nBonus, i, n, nFlat;
+    if (pUnit == null) return;
+    if (!pUnit.IsSummonedUnit()) return;
+    nBonus = 0;
+    pUnit.GetAttribute("TWRB", nBonus);
+    if (nBonus <= 0) return;
+    nFlat = TWR_C("SummonFlatProtectPerLevel", TWR_DEF_SUMMON_FLAT_PROT);
+    if (nFlat < 0) nFlat = 0;
+    for (i = 0; i < nProtectCnt; i++)
+    {
+        n = unVal.GetProtect(i);
+        if (n > 0) n = n * (100 + nBonus) / 100;
+        else n = unVal.GetLevel() * nFlat * nBonus / 100;
+        unVal.SetProtect(i, n);
+    }
+}
+
+// Damage multiplier (percent, 100 = none) of an attacking unit: a summon's stored bonus.
+function int TWR_SummonDamagePercent(unit pUnit)
+{
+    int nBonus;
+    if (pUnit == null) return 100;
+    if (!pUnit.IsSummonedUnit()) return 100;
+    nBonus = 0;
+    pUnit.GetAttribute("TWRB", nBonus);
+    if (nBonus <= 0) return 100;
+    return 100 + nBonus;
+}
+
+// ---- mana savers ------------------------------------------------------------------------------
+// Percent off (in 1/100 percent) from the first nCards of a curve whose k-th card takes
+// nFirst x A / (A + k - 1) percent off (A in 1/1000): the first card gives the most, each next card a
+// little less, never nothing.
+function int TWR_SaverSumBP(int nCards, int nFirst, int nA1000)
+{
+    int k, nSum;
+    nSum = 0;
+    for (k = 1; k <= nCards; k++) nSum += nFirst * 100 * nA1000 / (nA1000 + (k - 1) * 1000);
+    return nSum;
+}
+
+// Percent off (in 1/100 percent) that nCards mana savers give on the mod's curve: the first card takes
+// ManaSaverFirstPercent (10) off and every further card a little less, so that ManaSaverCards (50) cards take
+// exactly ManaSaverMaxPercent (90) off; more cards stay at that percent (they take Willpower off instead).
+function int TWR_SaverCurveBP(int nCards)
+{
+    int nFirst, nMax, nN, nLo, nHi, nMid, nBP;
+    if (nCards <= 0) return 0;
+    nFirst = TWR_C("ManaSaverFirstPercent", TWR_DEF_MANA_FIRST_PCT);
+    nMax = TWR_C("ManaSaverMaxPercent", TWR_DEF_MANA_MAX_PCT);
+    nN = TWR_C("ManaSaverCards", TWR_DEF_MANA_CARDS);
+    if (nMax > 100) nMax = 100;
+    if (nMax < 0) nMax = 0;
+    if (nFirst > nMax) nFirst = nMax;
+    if (nFirst < 1) nFirst = 1;
+    if (nN < 1) nN = 1;
+    if (nN > 1000) nN = 1000;
+    if (nCards >= nN) return nMax * 100;
+    if (nFirst * nN <= nMax) return nFirst * 100 * nCards;     // even equal steps don't reach the maximum early
+    // find the curve (A) on which nN cards give exactly nMax
+    nLo = 1;
+    nHi = 100000;
+    while (nLo < nHi)
+    {
+        nMid = (nLo + nHi) / 2;
+        if (TWR_SaverSumBP(nN, nFirst, nMid) >= nMax * 100) nHi = nMid;
+        else nLo = nMid + 1;
+    }
+    nBP = TWR_SaverSumBP(nCards, nFirst, nLo);
+    if (nBP > nMax * 100) nBP = nMax * 100;
+    return nBP;
+}
+
+// Mana each mana saver past ManaSaverCards takes off as a flat amount: ManaSaverWillpowerPercent of Willpower.
+function int TWR_SaverFlat(int nWillpower)
+{
+    int n;
+    n = nWillpower * TWR_C("ManaSaverWillpowerPercent", TWR_DEF_MANA_WP_PCT) / 100;
+    if (n < 0) n = 0;
+    return n;
+}
+
+// Mana cost nCost after nCards mana-saver boosters on a spell, for a hero with nWillpower.
+// Unmodded: 1-5 cards take 20/30/38/44/50% off, more do nothing, cost never below 10%.
+// Here: the curve above (TWR_SaverCurveBP), then every card past ManaSaverCards takes TWR_SaverFlat off. Never below 0.
+function int TWR_ManaAfterSavers(int nCost, int nCards, int nValue, int nWillpower)
+{
+    int nPctBP, nExtra, nFlat, nN;
+    if (nCards <= 0 || nCost <= 0) return nCost;
+    if (!TWR_CF("ManaSaverCurve", TWR_DEF_MANA_CURVE))
+    {
+        nExtra = nCards;
+        if (nExtra > 5) nExtra = 5;
+        nPctBP = (100 - nValue * TWR_BoosterTenths(nExtra) / 10) * 100;   // unmodded
+        nFlat = nCost * nPctBP / 10000;
+        if (nFlat < nCost / 10) nFlat = nCost / 10;
+        if (nFlat < 1) nFlat = 1;
+        return nFlat;
+    }
+    nCost = nCost * (10000 - TWR_SaverCurveBP(nCards)) / 10000;
+    nN = TWR_C("ManaSaverCards", TWR_DEF_MANA_CARDS);
+    if (nN < 1) nN = 1;
+    if (nN > 1000) nN = 1000;
+    if (nCards > nN) nCost -= (nCards - nN) * TWR_SaverFlat(nWillpower);
+    if (nCost < 0) nCost = 0;
+    return nCost;
+}
+
+// How many creatures one cast summons: unmodded 1 (+ Summoning Aura), at most 3; here also
+// +1 from SummonSecondAtSkill and +1 from SummonThirdAtSkill school skill (0 = off).
+function int TWR_SummonCount(unit pUnit, int nCount, int nSkill)
+{
+    int n;
+    if (!pUnit.IsHeroUnit()) return nCount;
+    if (!TWR_CF("SummonScaling", TWR_DEF_SUMMON_SCALING)) return nCount;
+    n = TWR_C("SummonSecondAtSkill", TWR_DEF_SUMMON_SECOND);
+    if (n > 0 && nSkill >= n) nCount++;
+    n = TWR_C("SummonThirdAtSkill", TWR_DEF_SUMMON_THIRD);
+    if (n > 0 && nSkill >= n) nCount++;
+    if (nCount > 3) nCount = 3;
+    return nCount;
+}
+
+// ---- booster cards on a spell slot ----------------------------------------------------------
+// Booster kinds: 0 damage, 1 duration, 2 mana saver, 3 spell level, 4 summon level.
+// Number of booster cards of kind nType on spell slot nSlot.
+function int TWR_BoosterCount(unit pUnit, int nSlot, int nType)
+{
+    int i;
+    int n;
+    int nCount;
+    MagicCardParams mPar;
+    nCount = 0;
+    n = pUnit.GetPowerUpMagicCardOnSlotCount(nSlot);
+    for (i = 0; i < n; i++)
+    {
+        mPar = pUnit.GetPowerUpMagicCardParamsOnSlot(nSlot, i);
+        if (mPar.GetPowerUpType() == nType) nCount += pUnit.GetPowerUpMagicCardCountOnSlot(nSlot, i);
+    }
+    return nCount;
+}
+
+// Value of one booster card of kind nType on spell slot nSlot (0 when there is none).
+function int TWR_BoosterValue(unit pUnit, int nSlot, int nType)
+{
+    int i;
+    int n;
+    MagicCardParams mPar;
+    n = pUnit.GetPowerUpMagicCardOnSlotCount(nSlot);
+    for (i = 0; i < n; i++)
+    {
+        mPar = pUnit.GetPowerUpMagicCardParamsOnSlot(nSlot, i);
+        if (mPar.GetPowerUpType() == nType) return mPar.GetPowerUpValue();
+    }
+    return 0;
+}
+
+// Levels from nCount spell-level or summon-level booster cards worth nValue levels each: unmodded
+// nValue x 1.0 / 1.5 / 1.9 / 2.2 / 2.5 for 1-5 cards (2 / 3 / 3 / 4 / 5 levels) and nothing more from
+// the 6th card; here every card past the 5th adds LevelBoostersAfter5 levels.
+function int TWR_LevelBoost(int nValue, int nCount)
+{
+    int nLevels;
+    int nAdd;
+    if (nCount <= 0) return 0;
+    if (nCount <= 5) return nValue * TWR_BoosterTenths(nCount) / 10;
+    nLevels = nValue * 25 / 10;
+    if (!TWR_C("Enabled", TWR_DEF_ENABLED)) return nLevels;
+    nAdd = TWR_C("LevelBoostersAfter5", TWR_DEF_LEVEL_AFTER5);
+    if (nAdd > 0) nLevels += (nCount - 5) * nAdd;
+    return nLevels;
+}
+
+// ---- staff schools -------------------------------------------------------------------------
+// A new staff's elemental damage (if it rolled any) becomes its school's element, keeping the percent.
+// A staff without elemental damage still gets its school's element, at 0%: that adds no damage, no glow
+// and no tooltip line, but lets jewels tell which school the staff belongs to.
+// Returns 1 when the staff's glow and trail must be set again for the new element.
+function int TWR_StaffSchoolInit(EquipmentValues eVal, MagicClubParams mPar)
+{
+    int nElement;
+    if (!TWR_CF("StaffSchoolJewels", TWR_DEF_STAFF_SCHOOL_JEWELS)) return 0;
+    nElement = TWR_SchoolElement(mPar.GetMagicSchool());
+    if (eVal.GetWeaponExtraDamageType() >= 3 && eVal.GetWeaponExtraDamagePercent() > 0)
+    {
+        if (eVal.GetWeaponExtraDamageType() == nElement) return 0;
+        eVal.SetWeaponExtraDamageType(nElement);
+        return 1;
+    }
+    eVal.SetWeaponExtraDamageType(nElement);
+    eVal.SetWeaponExtraDamagePercent(0);
+    return 0;
+}
+
+// The element of the staff's school when eVal is the staff the hero holds (then the game can tell its
+// school), else -1.
+function int TWR_HeldStaffElement(unit pUnit, EquipmentValues eVal)
+{
+    EquipmentValues wVal;
+    WeaponParams wPar;
+    MagicClubParams mPar;
+    if (pUnit == null) return -1;
+    if (!pUnit.IsHeroUnit()) return -1;
+    wVal = pUnit.GetWeaponValuesOnSlot(eSlotRightHand);
+    wPar = pUnit.GetWeaponParamsOnSlot(eSlotRightHand);
+    if (wVal == null || wPar == null) return -1;
+    if (wPar.GetType() != eEqTypeMagicClub) return -1;
+    if (wVal != eVal) return -1;
+    mPar = pUnit.GetMagicClubParams();
+    if (mPar == null) return -1;
+    return TWR_SchoolElement(mPar.GetMagicSchool());
+}
+
+
+// ---- staff tiers and levels -----------------------------------------------------------------------
+// The loot script makes staffs only at level 5 x tier (Apprentice 5 ... Archmage 25), and all five tiers of a
+// school have the same damage. Here a new staff gets a level near the hero's, and its tier scales its damage.
+// (The RPG rules script cannot pass a WeaponParams where the engine expects anything else, so the staff's
+// tier comes from its Willpower requirement: 0 / 10 / 20 / 35 / 50.)
+function void sub_7750(WeaponParams a1, EquipmentValues a2);   // UpdateWeaponForceFieldType (RPGCompute)
+
+function int TWR_StaffTier(WeaponParams wPar)
+{
+    int nReq;
+    if (wPar == null) return 1;
+    nReq = wPar.GetRequiredMagic();
+    if (nReq >= 50) return 5;
+    if (nReq >= 35) return 4;
+    if (nReq >= 20) return 3;
+    if (nReq >= 10) return 2;
+    return 1;
+}
+
+function string TWR_StaffTierName(int nTier)
+{
+    if (nTier == 1) return "Apprentice";
+    if (nTier == 2) return "Adept";
+    if (nTier == 3) return "Senior";
+    if (nTier == 4) return "Master";
+    return "Archmage";
+}
+
+// Damage percent of a staff of tier nTier (StaffTier<n>Percent; defaults 50/75/100/125/150).
+function int TWR_StaffTierPct(int nTier)
+{
+    string strKey;
+    strKey.Format("StaffTier%dPercent", nTier);
+    return TWR_C(strKey, 25 + 25 * nTier);
+}
+
+// Damage percent of weapon wPar in pUnit's hand: a staff's tier percent for the hero, else 100.
+function int TWR_StaffTierPercent(unit pUnit, WeaponParams wPar)
+{
+    int nPct, nBase;
+    if (wPar == null) return 100;
+    if (wPar.GetType() != eEqTypeMagicClub) return 100;
+    if (!TWR_C("Enabled", TWR_DEF_ENABLED)) return 100;
+    // StaffMeleeDamagePercent: every staff, anyone holding it; worked out live, so owned staffs change too
+    nBase = TWR_C("StaffMeleeDamagePercent", TWR_DEF_STAFF_MELEE_PCT);
+    if (nBase < 1) nBase = 1;
+    nPct = 100;
+    if ((pUnit == null || pUnit.IsHeroUnit()) && TWR_CF("StaffTiers", TWR_DEF_STAFF_TIERS))
+    {
+        nPct = TWR_StaffTierPct(TWR_StaffTier(wPar));
+        if (nPct < 1) nPct = 1;
+    }
+    nPct = nPct * nBase / 100;
+    if (nPct < 1) nPct = 1;
+    return nPct;
+}
+
+// The hero's level (0 when there is no hero yet).
+function int TWR_HeroLevel()
+{
+    unit uHero;
+    if (GetCampaign() == null) return 0;
+    uHero = GetCampaign().GetPlayerHeroUnit(GetCampaign().GetLocalPlayerNum());
+    if (uHero == null) return 0;
+    return uHero.GetUnitValues().GetLevel();
+}
+
+// Level for a new staff that the game makes at nLevel: near the hero's level (hero level up to
+// StaffLevelBonusPercent above it, at most StaffMaxLevel), never below nLevel. A staff made above its loot level
+// (5 x tier: a placed or quest staff) keeps its level.
+function int TWR_StaffLevel(WeaponParams wPar, int nLevel)
+{
+    int nHero, nNew, nMax, nBonus;
+    if (!TWR_CF("StaffLevels", TWR_DEF_STAFF_LEVELS)) return nLevel;
+    if (nLevel > TWR_StaffTier(wPar) * 5) return nLevel;
+    nHero = TWR_HeroLevel();
+    if (nHero < 1) return nLevel;
+    nBonus = TWR_C("StaffLevelBonusPercent", TWR_DEF_STAFF_LEVEL_BONUS);
+    if (nBonus < 0) nBonus = 0;
+    nNew = nHero + Rand(nHero * nBonus / 100 + 1);
+    nMax = TWR_C("StaffMaxLevel", TWR_DEF_STAFF_MAX_LEVEL);
+    if (nMax > 0 && nNew > nMax) nNew = nMax;
+    if (nNew < nLevel) nNew = nLevel;
+    return nNew;
+}
+
+// Level a weapon's damage is computed from: its own, except that a staff held by anyone but the hero counts at
+// most its loot level (5 x tier), so enemy mages don't grow with the hero's staffs.
+function int TWR_WeaponDamageLevel(unit pUnit, EquipmentValues wVal, WeaponParams wPar)
+{
+    int nLevel, nCap;
+    nLevel = wVal.GetLevel();
+    if (pUnit == null || wPar == null) return nLevel;
+    if (wPar.GetType() != eEqTypeMagicClub) return nLevel;
+    if (pUnit.IsHeroUnit()) return nLevel;
+    if (!TWR_CF("StaffLevels", TWR_DEF_STAFF_LEVELS)) return nLevel;
+    nCap = TWR_StaffTier(wPar) * 5;
+    if (nLevel > nCap) return nCap;
+    return nLevel;
+}
+
+// A staff's element joins its own: its jewel adds to the staff's own elemental damage instead of replacing it.
+function int TWR_StaffAddsNative(WeaponParams wPar)
+{
+    if (wPar == null) return 0;
+    if (wPar.GetType() != eEqTypeMagicClub) return 0;
+    return TWR_CF("JewelsOnStaffs", TWR_DEF_JEWELS_ON_STAFFS);
+}
+
+// The staff in the hero's hand gets its school's element (staffs from before the Earth/Necromancy fix carry the
+// other one; staffs found before the mod none).
+function void TWR_HeldStaffFix(unit pUnit)
+{
+    EquipmentValues wVal;
+    WeaponParams wPar;
+    MagicClubParams mPar;
+    if (pUnit == null) return;
+    wVal = pUnit.GetWeaponValuesOnSlot(eSlotRightHand);
+    wPar = pUnit.GetWeaponParamsOnSlot(eSlotRightHand);
+    if (wVal == null || wPar == null) return;
+    if (wPar.GetType() != eEqTypeMagicClub) return;
+    mPar = pUnit.GetMagicClubParams();
+    if (mPar == null) return;
+    if (TWR_StaffSchoolInit(wVal, mPar)) sub_7750(wPar, wVal);
+}
+
+// Tooltip line about a staff's tier. Returns 1 when set.
+function int TWR_StaffTierInfo(WeaponParams wPar, stringW& strLine)
+{
+    string str;
+    int nTier;
+    if (!TWR_CF("StaffTiers", TWR_DEF_STAFF_TIERS)) return 0;
+    nTier = TWR_StaffTier(wPar);
+    str.Format("%s staff (tier %d of 5): damage x%d%%", TWR_StaffTierName(nTier), nTier, TWR_StaffTierPct(nTier));
+    strLine.Copy(str);
+    return 1;
+}
+
+// ---- robes --------------------------------------------------------------------------------------
+// Each robe or hooded robe may carry up to 3 "main stats" from one pool, all equally likely, none twice:
+//   0 spell critical chance, 1 spell critical damage, 2-4 x% of Willpower added to Vitality / Dexterity /
+//   Strength, 5 x% of Willpower as Percent Final Spell Damage.
+// A robe gets a 1st stat with RobeStatChance% (20), then a 2nd with the same chance, then a 3rd. Each value runs
+// RobeMinPercent..RobeMaxPercent (10..75) with the robe's level and tier, plus a little random spread.
+// The robe stores only a 15-bit code in a value field armour never uses (WeaponExtraDamagePercent, which the game
+// keeps in 16 bits): level (up to 63) x 512 + a random seed 0..511. The stats are worked out from that code, so
+// they never change once rolled (merging keeps the target robe's code) and can't overflow.
+// Robes rolled by the first two builds of this (marked by WeaponVarMin >= TWR_ROBE_OLD) are rolled again and get
+// the game's own price back.
+#define TWR_ROBE_OLD 20000
+
+function int sub_2753(EquipmentValues a1, EquipmentParams a2);   // the game's equipment price (RPGCompute)
+
+// A robe: body armour, a long garment (robes, hooded robes; also the dress and tunic of townsfolk), weight 1.
+function int TWR_IsRobe(EquipmentParams ePar)
+{
+    if (ePar == null) return 0;
+    if (ePar.GetType() != eEqTypeArmour) return 0;
+    if (ePar.GetSlotNumMask() != 8) return 0;                 // body
+    if (!(ePar.GetEquipmentFlags() & 4194304)) return 0;      // 0x400000: long garment
+    if (ePar.GetInventoryWeight() > 1) return 0;
+    return 1;
+}
+
+function int TWR_RobeHas(EquipmentValues eVal)
+{
+    int nCode;
+    if (eVal == null) return 0;
+    if (eVal.GetWeaponVarMin() >= TWR_ROBE_OLD) return 0;
+    nCode = eVal.GetWeaponExtraDamagePercent();
+    if (nCode < 512 || nCode > 32767) return 0;
+    return 1;
+}
+
+// Deterministic random numbers for a robe's code (0..65536).
+function int TWR_RobeNext(int x)
+{
+    return (x * 75 + 74) % 65537;
+}
+
+// Robe tier from its look: Robe 1-2 = 1, Robe 3-4 = 2, Hooded Robe 1-2 = 3, Hooded Robe 3-4 = 4, Hooded Robe 5 = 5
+// (any other look: by level).
+function int TWR_RobeTier(EquipmentValues eVal, int nLevel)
+{
+    int m;
+    m = eVal.GetMeshNum();
+    if (m == 1 || m == 2) return 1;
+    if (m == 3 || m == 4) return 2;
+    if (m == 11 || m == 12) return 3;
+    if (m == 15 || m == 23) return 4;
+    if (m == 24) return 5;
+    m = 1 + nLevel / 12;
+    if (m > 5) m = 5;
+    return m;
+}
+
+// Value of one stat: RobeMinPercent..RobeMaxPercent by strength 0..1000 = level (RobeLevelWeight percent, full at
+// RobeLevelForMax) and tier (the rest), times 100 +- RobeRandomPercent (nRand 0..999 picks where).
+function int TWR_RobeValue(EquipmentValues eVal, int nLevel, int nRand)
+{
+    int nMax, nLv, nTier, nW, nP, nR, nMin, nTop, v;
+    nMax = TWR_C("RobeLevelForMax", TWR_DEF_ROBE_LEVEL_MAX);
+    if (nMax < 2) nMax = 2;
+    nLv = (nLevel - 1) * 1000 / (nMax - 1);
+    if (nLv < 0) nLv = 0;
+    if (nLv > 1000) nLv = 1000;
+    nTier = (TWR_RobeTier(eVal, nLevel) - 1) * 250;
+    nW = TWR_C("RobeLevelWeight", TWR_DEF_ROBE_LEVEL_WEIGHT);
+    if (nW < 0) nW = 0;
+    if (nW > 100) nW = 100;
+    nP = (nLv * nW + nTier * (100 - nW)) / 100;
+    nR = TWR_C("RobeRandomPercent", TWR_DEF_ROBE_RANDOM);
+    if (nR > 100) nR = 100;
+    if (nR > 0) nP = nP * (100 - nR + nRand * (2 * nR + 1) / 1000) / 100;
+    if (nP < 0) nP = 0;
+    if (nP > 1000) nP = 1000;
+    nMin = TWR_C("RobeMinPercent", TWR_DEF_ROBE_MIN);
+    nTop = TWR_C("RobeMaxPercent", TWR_DEF_ROBE_MAX);
+    if (nTop < nMin) nTop = nMin;
+    v = nMin + (nTop - nMin) * nP / 1000;
+    if (v < 1) v = 1;
+    return v;
+}
+
+// The robe's value of stat nStat (0 if it doesn't have it).
+function int TWR_RobeStat(EquipmentValues eVal, int nStat)
+{
+    int nCode, nLevel, x, nChance, nCount, nGot, nTries, nPick, nMask, nBit;
+    if (!TWR_RobeHas(eVal)) return 0;
+    nCode = eVal.GetWeaponExtraDamagePercent();
+    nLevel = nCode / 512;
+    x = (nCode % 512) * 61 + nLevel * 7 + 1;
+    nChance = TWR_C("RobeStatChance", TWR_DEF_ROBE_CHANCE);
+    nCount = 0;
+    while (nCount < 3)
+    {
+        x = TWR_RobeNext(x);
+        if (x % 100 >= nChance) break;
+        nCount++;
+    }
+    nMask = 0;
+    nGot = 0;
+    nTries = 0;
+    while (nGot < nCount && nTries < 40)
+    {
+        nTries++;
+        x = TWR_RobeNext(x);
+        nPick = x % 6;
+        nBit = 1 << nPick;
+        if (!(nMask & nBit))
+        {
+            nMask = nMask | nBit;
+            nGot++;
+            x = TWR_RobeNext(x);
+            if (nPick == nStat) return TWR_RobeValue(eVal, nLevel, x % 1000);
+        }
+    }
+    return 0;
+}
+
+function int TWR_RobeCritChance(EquipmentValues eVal)
+{
+    return TWR_RobeStat(eVal, 0);
+}
+
+function int TWR_RobeCritDamage(EquipmentValues eVal)
+{
+    return TWR_RobeStat(eVal, 1);
+}
+
+// Percent of Willpower added to attribute nPoint (0 Vitality, 1 Dexterity, 2 Strength) or, nPoint 3, as Percent
+// Final Spell Damage.
+function int TWR_RobeConvert(EquipmentValues eVal, int nPoint)
+{
+    return TWR_RobeStat(eVal, 2 + nPoint);
+}
+
+// A robe without its code gets one (new robes; robes from before the mod when seen or worn). Every robe seen or
+// worn gets the game's own price back (earlier builds added to it); robes rolled by those builds are rolled again.
+function void TWR_RobeInit(EquipmentValues eVal, EquipmentParams ePar)
+{
+    int nLevel;
+    if (eVal == null) return;
+    if (!TWR_IsRobe(ePar)) return;
+    nLevel = sub_2753(eVal, ePar);                 // robes always cost the game's own price (undoes earlier builds)
+    if (eVal.GetPrice() != nLevel) eVal.SetPrice(nLevel);
+    if (TWR_RobeHas(eVal)) return;
+    if (eVal.GetWeaponVarMin() >= TWR_ROBE_OLD)
+    {
+        eVal.SetWeaponVarMin(0);
+        eVal.SetWeaponVarMax(0);
+    }
+    if (!TWR_CF("RobeStats", TWR_DEF_ROBE_STATS)) return;
+    nLevel = eVal.GetLevel();
+    if (nLevel < 1) nLevel = 1;
+    if (nLevel > 63) nLevel = 63;
+    eVal.SetWeaponExtraDamagePercent(nLevel * 512 + Rand(512));
+}
+
+// Merging two robes leaves the main stats as they were: the result keeps the target robe's code.
+function void TWR_RobeJoin(EquipmentParams ePar, EquipmentValues eFrom, EquipmentValues eTo, EquipmentValues eNew)
+{
+    if (!TWR_IsRobe(ePar)) return;
+    TWR_RobeInit(eTo, ePar);
+    eNew.SetWeaponVarMin(eTo.GetWeaponVarMin());
+    eNew.SetWeaponVarMax(eTo.GetWeaponVarMax());
+    eNew.SetWeaponExtraDamagePercent(eTo.GetWeaponExtraDamagePercent());
+}
+
+// The robe pUnit wears (with its code), or null.
+function EquipmentValues TWR_WornRobe(unit pUnit)
+{
+    EquipmentValues eVal;
+    EquipmentParams ePar;
+    if (pUnit == null) return null;
+    ePar = pUnit.GetEquipmentParamsOnSlot(eSlotArmourBody);
+    if (!TWR_IsRobe(ePar)) return null;
+    eVal = pUnit.GetEquipmentValuesOnSlot(eSlotArmourBody);
+    if (eVal == null) return null;
+    TWR_RobeInit(eVal, ePar);
+    return eVal;
+}
+
+// The hero's attributes from the worn robe (unit values recalculation, after the attributes are summed): x% of
+// Willpower added to Vitality / Dexterity / Strength. Willpower itself is not lowered.
+function void TWR_RobeApply(unit pUnit, UnitValues unVal)
+{
+    EquipmentValues eVal;
+    int nWill, nAdd, i;
+    if (pUnit == null) return;
+    if (!pUnit.IsHeroUnit()) return;
+    if (!TWR_CF("RobeStats", TWR_DEF_ROBE_STATS)) return;
+    eVal = TWR_WornRobe(pUnit);
+    if (eVal == null) return;
+    nWill = unVal.GetPoint(ePointsMagic);
+    for (i = 0; i < 3; i++)
+    {
+        nAdd = nWill * TWR_RobeConvert(eVal, i) / 100;
+        if (nAdd > 0) unVal.SetPoint(i, unVal.GetPoint(i) + nAdd);
+    }
+}
+
+// The hero's spell critical chance (percent; 0 for anyone else).
+function int TWR_SpellCritChance(unit pUnit)
+{
+    int n;
+    if (pUnit == null) return 0;
+    if (!pUnit.IsHeroUnit()) return 0;
+    if (!TWR_CF("RobeStats", TWR_DEF_ROBE_STATS)) return 0;
+    n = TWR_C("SpellCritBaseChance", TWR_DEF_CRIT_BASE_CHANCE) + TWR_RobeCritChance(TWR_WornRobe(pUnit));
+    if (n < 0) n = 0;
+    if (n > 100) n = 100;
+    return n;
+}
+
+// Extra damage percent of the hero's spell critical hits.
+function int TWR_SpellCritDamage(unit pUnit)
+{
+    int n;
+    n = TWR_C("SpellCritBaseDamage", TWR_DEF_CRIT_BASE_DAMAGE) + TWR_RobeCritDamage(TWR_WornRobe(pUnit));
+    if (n < 0) n = 0;
+    return n;
+}
+
+// Damage nDamage of a spell the unit casts, after a possible critical hit.
+function int TWR_SpellCrit(unit pUnit, int nDamage)
+{
+    int nChance;
+    nChance = TWR_SpellCritChance(pUnit);
+    if (nChance <= 0) return nDamage;
+    if (Rand(100) >= nChance) return nDamage;
+    return nDamage * (100 + TWR_SpellCritDamage(pUnit)) / 100;
+}
+
+// The hero's Final Spell Damage percent: the worn robe's percent of current Willpower.
+function int TWR_SpellFinalPercent(unit pUnit)
+{
+    if (pUnit == null) return 0;
+    if (!pUnit.IsHeroUnit()) return 0;
+    if (!TWR_CF("RobeStats", TWR_DEF_ROBE_STATS)) return 0;
+    return pUnit.GetUnitValues().GetPoint(ePointsMagic) * TWR_RobeConvert(TWR_WornRobe(pUnit), 3) / 100;
+}
+
+// Damage nDamage at the very end of a spell's damage calculation, with Final Spell Damage.
+function int TWR_SpellFinal(unit pUnit, int nDamage)
+{
+    int nPct;
+    nPct = TWR_SpellFinalPercent(pUnit);
+    if (nPct <= 0) return nDamage;
+    return nDamage * (100 + nPct) / 100;
+}
+
+// Spell tooltip line about Final Spell Damage. Returns 1 when set.
+function int TWR_SpellFinalInfo(unit pUnit, stringW& strLine)
+{
+    string str;
+    int nPct;
+    nPct = TWR_SpellFinalPercent(pUnit);
+    if (nPct <= 0) return 0;
+    str.Format("Percent Final Spell Damage +%d%% (included above)", nPct);
+    strLine.Copy(str);
+    return 1;
+}
+
+// Spell tooltip line about the hero's spell crits. Returns 1 when set.
+function int TWR_SpellCritInfo(unit pUnit, stringW& strLine)
+{
+    string str;
+    int nChance;
+    nChance = TWR_SpellCritChance(pUnit);
+    if (nChance <= 0) return 0;
+    str.Format("Critical hit: %d%% chance for +%d%% damage", nChance, TWR_SpellCritDamage(pUnit));
+    strLine.Copy(str);
+    return 1;
+}
+
+function void TWR_AddLine(stringW& strOut, string strText)
+{
+    stringW w;
+    string str;
+    if (!strOut.IsEmpty())
+    {
+        w.Copy("\n");
+        strOut.Append(w);
+    }
+    str.Format("<0xFFFFD27F>%s<*>", strText);
+    w.Copy(str);
+    strOut.Append(w);
+}
+
+// Robe tooltip lines (gives a robe from before the mod its code first).
+function void TWR_RobeInfo(EquipmentValues eVal, EquipmentParams ePar, stringW& strOut)
+{
+    string str;
+    int v;
+    TWR_RobeInit(eVal, ePar);
+    if (!TWR_RobeHas(eVal)) return;
+    if (!TWR_CF("RobeStats", TWR_DEF_ROBE_STATS)) return;
+    v = TWR_RobeCritChance(eVal);
+    if (v > 0)
+    {
+        str.Format("Spell critical chance +%d%%", v);
+        TWR_AddLine(strOut, str);
+    }
+    v = TWR_RobeCritDamage(eVal);
+    if (v > 0)
+    {
+        str.Format("Spell critical damage +%d%%", v);
+        TWR_AddLine(strOut, str);
+    }
+    v = TWR_RobeConvert(eVal, 0);
+    if (v > 0)
+    {
+        str.Format("Adds %d%% of Willpower as Vitality", v);
+        TWR_AddLine(strOut, str);
+    }
+    v = TWR_RobeConvert(eVal, 1);
+    if (v > 0)
+    {
+        str.Format("Adds %d%% of Willpower as Dexterity", v);
+        TWR_AddLine(strOut, str);
+    }
+    v = TWR_RobeConvert(eVal, 2);
+    if (v > 0)
+    {
+        str.Format("Adds %d%% of Willpower as Strength", v);
+        TWR_AddLine(strOut, str);
+    }
+    v = TWR_RobeConvert(eVal, 3);
+    if (v > 0)
+    {
+        str.Format("Adds %d%% of Willpower as Percent Final Spell Damage", v);
+        TWR_AddLine(strOut, str);
+    }
+}
+
+// ---- tooltip text ---------------------------------------------------------------------------------
+// (English only: the game's own strings for these lines show the unmodded values.)
+function string TWR_ElementName(int nElement)
+{
+    if (nElement == eDamageElectric) return "lightning";
+    if (nElement == eDamageFire) return "fire";
+    if (nElement == eDamageCold) return "ice";
+    if (nElement == eDamagePoison) return "poison";
+    if (nElement == eDamageSpirit) return "spirit";
+    return "elemental";
+}
+
+// The magic school whose spells an element boosts (the school of that element).
+function string TWR_ElementSchoolName(int nElement)
+{
+    if (nElement == eDamageElectric) return "Air Magic";
+    if (nElement == eDamageFire) return "Fire Magic";
+    if (nElement == eDamageCold) return "Water Magic";
+    if (nElement == eDamageSpirit) return "Earth Magic";
+    if (nElement == eDamagePoison) return "Necromancy";
+    return "";
+}
+
+// "12.5%" from 1/100 percent (no decimal when it is whole).
+function string TWR_PercentText(int nBP)
+{
+    string str;
+    int nTenths;
+    nTenths = (nBP + 5) / 10;                 // percent x 10, rounded
+    if (nTenths % 10 == 0) str.Format("%d%%", nTenths / 10);
+    else str.Format("%d.%d%%", nTenths / 10, nTenths % 10);
+    return str;
+}
+
+// Tooltip lines for booster card nIdx on spell slot nSlot, with the mod's rules. Returns the number of lines
+// set (strLine1, strLine2).
+function int TWR_BoosterInfo(unit pUnit, int nSlot, int nIdx, stringW& strLine1, stringW& strLine2)
+{
+    MagicCardParams mPar;
+    MagicCardParams cPar;
+    int nType, nCount, nValue, nN, nFlat, nBoost, nLines;
+    string str;
+    mPar = pUnit.GetPowerUpMagicCardParamsOnSlot(nSlot, nIdx);
+    if (mPar == null) return 0;
+    nType = mPar.GetPowerUpType();
+    nCount = pUnit.GetPowerUpMagicCardCountOnSlot(nSlot, nIdx);
+    nValue = mPar.GetPowerUpValue();
+    nLines = 0;
+    if (nType == 0)
+    {
+        strLine1.FormatTrl("translateSpellPowerUpDamage", nValue * TWR_BoosterTenths(nCount) / 10);
+        nLines = 1;
+    }
+    else if (nType == 1)
+    {
+        strLine1.FormatTrl("translateSpellPowerUpMagicTime", nValue * TWR_BoosterTenths(nCount) / 10);
+        nLines = 1;
+    }
+    else if (nType == 2)
+    {
+        if (TWR_CF("ManaSaverCurve", TWR_DEF_MANA_CURVE))
+        {
+            str.Format("Decrease spell mana usage by %s", TWR_PercentText(TWR_SaverCurveBP(nCount)));
+            strLine1.Copy(str);
+            nLines = 1;
+            nN = TWR_C("ManaSaverCards", TWR_DEF_MANA_CARDS);
+            nFlat = TWR_SaverFlat(pUnit.GetUnitValues().GetPoint(ePointsMagic));
+            if (nFlat > 0)
+            {
+                if (nCount > nN)
+                    str.Format("and by %d mana more (%d past %d, -%d each from Willpower)", (nCount - nN) * nFlat, nCount - nN, nN, nFlat);
+                else
+                    str.Format("Each mana saver past %d: -%d mana (from Willpower)", nN, nFlat);
+                strLine2.Copy(str);
+                nLines = 2;
+            }
+        }
+        else
+        {
+            nValue = nValue * TWR_BoosterTenths(nCount) / 10;
+            if (nValue > 90) nValue = 90;
+            strLine1.FormatTrl("translateSpellPowerUpUsedMana", nValue);
+            nLines = 1;
+        }
+    }
+    else if (nType == 3)
+    {
+        strLine1.FormatTrl("translateSpellPowerUpMagicLevel", TWR_LevelBoost(nValue, nCount));
+        nLines = 1;
+        cPar = pUnit.GetMagicCardParamsOnSlot(nSlot);
+        if (cPar != null && cPar.GetMagicType() == 2)
+        {
+            nBoost = TWR_SummonBoost(TWR_BoosterCount(pUnit, nSlot, 3));
+            if (nBoost > 0)
+            {
+                str.Format("Summoned monsters: +%d%% damage and protection, longer lifetime", nBoost);
+                strLine2.Copy(str);
+                nLines = 2;
+            }
+        }
+    }
+    else if (nType == 4)
+    {
+        strLine1.FormatTrl("translateSpellPowerUpSummonLevel", TWR_LevelBoost(nValue, nCount));
+        nLines = 1;
+    }
+    return nLines;
+}
+
+// Tooltip lines for a staff: its spell damage bonus and its elemental melee damage (two short lines, so the
+// narrower shop tooltip doesn't wrap and stretch them). nMelee = the staff's melee damage of its element.
+// Returns the number of lines set.
+function int TWR_StaffInfo(EquipmentValues wVal, int nMelee, stringW& strLine1, stringW& strLine2)
+{
+    int nElement, nSpell, nLines;
+    string str;
+    nLines = 0;
+    if (wVal == null) return 0;
+    nElement = wVal.GetWeaponExtraDamageType();
+    if (nElement < 3 || nMelee <= 0) return 0;
+    nSpell = TWR_StaffDamageToSpellPercent(nMelee);
+    if (nSpell > 0)
+    {
+        str.Format("+%d.%02d%% %s spell damage", nSpell / 100, nSpell % 100, TWR_ElementSchoolName(nElement));
+        strLine1.Copy(str);
+        nLines = 1;
+    }
+    str.Format("+%d %s melee damage", nMelee, TWR_ElementName(nElement));
+    if (nLines == 0) strLine1.Copy(str);
+    else strLine2.Copy(str);
+    nLines++;
+    return nLines;
+}
+
+
+// ---- quality: the base roll an item was made with -----------------------------------------------------------
+// The game rolls each item's base when it is made: weapons and staffs a damage roll (WeaponVarMin 80-99 and
+// WeaponVarMax 100-119), armour 89-110% of its armour, shields 89-110% of their parry. Quality puts that roll on
+// 0-100% (in hundredths: 0..10000). Armour and parry rolls are read back from the item's values, so they are
+// as exact as its armour or parry number allows. Merging keeps the better base (MergeKeepsBestBase) instead of
+// rolling it again, so a fused item can be moved onto a better copy without losing its progress.
+function int sub_577(int a1, int a2);   // value of a base after its class (RPGCompute)
+function int sub_782(int a1);           // base armour of a level (RPGCompute)
+function int sub_938(int a1);           // base parry of a level (RPGCompute)
+function int sub_448(int a1);           // slot index of a slot mask (RPGCompute)
+
+function int TWR_Clamp(int n, int nLow, int nHigh)
+{
+    if (n < nLow) return nLow;
+    if (n > nHigh) return nHigh;
+    return n;
+}
+
+// Armour roll of an armour piece in hundredths of a percent (8900..11000), undoing the slot's share.
+function int TWR_ArmourRoll(EquipmentValues eVal, EquipmentParams ePar)
+{
+    int nBase, nSlot, nTwice;
+    nBase = sub_577(sub_782(eVal.GetLevel()), eVal.GetMultiplied());
+    if (nBase <= 0) return 10000;
+    nSlot = sub_448(ePar.GetSlotNumMask());
+    nTwice = eVal.GetPhysicalArmour() * 2 + 1;                       // twice the middle of the rounded value
+    if (nSlot == 2 || nSlot == 4 || nSlot == 6) nTwice = eVal.GetPhysicalArmour() * 4 + 2;
+    else if (nSlot == 5) nTwice = eVal.GetPhysicalArmour() * 3 + 2;
+    return TWR_Clamp(nTwice * 5000 / nBase, 8900, 11000);
+}
+
+// Armour of a piece at roll nRoll (hundredths of a percent), as the game works it out.
+function int TWR_ArmourAt(EquipmentValues eVal, EquipmentParams ePar, int nRoll)
+{
+    int nArm, nSlot;
+    nArm = sub_577(sub_782(eVal.GetLevel()), eVal.GetMultiplied()) * nRoll / 10000;
+    nSlot = sub_448(ePar.GetSlotNumMask());
+    if (nSlot == 2 || nSlot == 4 || nSlot == 6) nArm = nArm / 2;
+    else if (nSlot == 5) nArm = nArm * 2 / 3;
+    return nArm;
+}
+
+function int TWR_ParryBase(EquipmentValues eVal, EquipmentParams ePar)
+{
+    return sub_577(sub_938(eVal.GetLevel()) * ePar.GetParry() / 100, eVal.GetMultiplied());
+}
+
+// Parry roll of a shield in hundredths of a percent (8900..11000).
+function int TWR_ParryRoll(EquipmentValues eVal, EquipmentParams ePar)
+{
+    int nBase;
+    nBase = TWR_ParryBase(eVal, ePar);
+    if (nBase <= 0) return 10000;
+    return TWR_Clamp((eVal.GetParry() * 2 + 1) * 5000 / nBase, 8900, 11000);
+}
+
+function int TWR_IsWeaponLike(EquipmentParams ePar)
+{
+    if (ePar == null) return 0;
+    if (ePar.GetType() == eEqTypeWeapon || ePar.GetType() == eEqTypeMagicClub) return 1;
+    return 0;
+}
+
+// Quality of an item in hundredths of a percent (0..10000), or -1 when it has no base roll.
+function int TWR_Quality(EquipmentValues eVal, EquipmentParams ePar)
+{
+    if (eVal == null || ePar == null) return -1;
+    if (TWR_IsWeaponLike(ePar))
+    {
+        if (eVal.GetWeaponVarMax() <= 0) return -1;
+        return TWR_Clamp((eVal.GetWeaponVarMin() + eVal.GetWeaponVarMax() - 180) * 10000 / 38, 0, 10000);
+    }
+    if (ePar.GetType() == 1)
+    {
+        if (eVal.GetPhysicalArmour() <= 0) return -1;
+        return (TWR_ArmourRoll(eVal, ePar) - 8900) * 10000 / 2100;
+    }
+    if (ePar.GetType() == 2)
+    {
+        if (eVal.GetParry() <= 0) return -1;
+        return (TWR_ParryRoll(eVal, ePar) - 8900) * 10000 / 2100;
+    }
+    return -1;
+}
+
+// Merging armour or a shield: the result's base roll is the better of the two (the game rolled it again).
+function void TWR_MergeBestBase(EquipmentParams ePar, EquipmentValues eFrom, EquipmentValues eTo, EquipmentValues eNew)
+{
+    int nRoll;
+    if (!TWR_CF("MergeKeepsBestBase", TWR_DEF_MERGE_BEST_BASE)) return;
+    if (ePar.GetType() == 1)
+    {
+        nRoll = TWR_ArmourRoll(eFrom, ePar);
+        if (TWR_ArmourRoll(eTo, ePar) > nRoll) nRoll = TWR_ArmourRoll(eTo, ePar);
+        eNew.SetPhysicalArmour(TWR_ArmourAt(eNew, ePar, nRoll));
+    }
+    else if (ePar.GetType() == 2)
+    {
+        nRoll = TWR_ParryRoll(eFrom, ePar);
+        if (TWR_ParryRoll(eTo, ePar) > nRoll) nRoll = TWR_ParryRoll(eTo, ePar);
+        eNew.SetParry(TWR_ParryBase(eNew, ePar) * nRoll / 10000);
+    }
+}
+
+// Merging weapons or staffs: the result keeps the better damage roll of the two (the game rolled it again).
+function void TWR_MergeBestRoll(EquipmentValues eFrom, EquipmentValues eTo, EquipmentValues eNew)
+{
+    if (!TWR_CF("MergeKeepsBestBase", TWR_DEF_MERGE_BEST_BASE)) return;
+    if (eFrom.GetWeaponVarMin() + eFrom.GetWeaponVarMax() >= eTo.GetWeaponVarMin() + eTo.GetWeaponVarMax())
+    {
+        eNew.SetWeaponVarMin(eFrom.GetWeaponVarMin());
+        eNew.SetWeaponVarMax(eFrom.GetWeaponVarMax());
+    }
+    else
+    {
+        eNew.SetWeaponVarMin(eTo.GetWeaponVarMin());
+        eNew.SetWeaponVarMax(eTo.GetWeaponVarMax());
+    }
+}
+
+// Tooltip line "Quality: 63.16%".
+function void TWR_QualityInfo(EquipmentValues eVal, EquipmentParams ePar, stringW& strOut)
+{
+    int q;
+    string str;
+    stringW w;
+    if (!TWR_CF("ShowQuality", TWR_DEF_SHOW_QUALITY)) return;
+    q = TWR_Quality(eVal, ePar);
+    if (q < 0) return;
+    if (!strOut.IsEmpty())
+    {
+        w.Copy("\n");
+        strOut.Append(w);
+    }
+    str.Format("<0xFFDDDDDD>Quality: %d.%02d%%<*>", q / 100, q % 100);
+    w.Copy(str);
+    strOut.Append(w);
+}
+
+
+// ---- unlimited merging ---------------------------------------------------------------------------------------
+// MergeUnlimited: merging is never refused (unmodded: at 50 merges, 10 for rings, more than 5 kinds of
+// enchantment, or a result above the hero's level) and the merge count keeps rising. Substats keep the game's own
+// merge rule on every merge, without end: the better value plus half the other (a +1 counts whole), so merging a
+// fresh copy into a well-fused item always adds as much as it did on the first merge. Each substat can be given its
+// own limit in the settings (MergeMax<name>: 0 = no limit, -1 = never grows by merging); skills stop at +5.
+// Base damage, armour and parry stop at 50 merges (the game's formulas count at most 50). A substat already above
+// its limit (from the item's roll, jewels or runes) is kept, never lowered.
+#define TWR_MERGE_MAX_COUNT 255     // the merge count stays within what the item field surely holds
+
+function int TWR_MergeUnlimited()
+{
+    return TWR_CF("MergeUnlimited", TWR_DEF_MERGE_UNLIMITED);
+}
+
+// Merge count of a merged item from the sum of the two.
+function int TWR_MergeCount(int nSum)
+{
+    if (!TWR_MergeUnlimited())
+    {
+        if (nSum > 50) return 50;
+        return nSum;
+    }
+    if (nSum > TWR_MERGE_MAX_COUNT) return TWR_MERGE_MAX_COUNT;
+    return nSum;
+}
+
+// The merged value held to nLimit (0 = none, -1 = no growth), never below the better of the two items.
+function int TWR_MergeCapped(int nFrom, int nTo, int nMerged, int nLimit)
+{
+    int nKeep;
+    nKeep = nFrom;
+    if (nTo > nKeep) nKeep = nTo;
+    if (nLimit < 0) nMerged = nKeep;
+    else if (nLimit > 0 && nMerged > nLimit) nMerged = nLimit;
+    if (nMerged < nKeep) nMerged = nKeep;
+    return nMerged;
+}
+
+function string TWR_MergeKeyPoint(int i)
+{
+    if (i == 0) return "MergeMaxVitality";
+    if (i == 1) return "MergeMaxDexterity";
+    if (i == 2) return "MergeMaxStrength";
+    return "MergeMaxWillpower";
+}
+
+function string TWR_MergeKeyParam(int i)
+{
+    if (i == 0) return "MergeMaxHP";
+    if (i == 1) return "MergeMaxBaseDamage";
+    if (i == 2) return "MergeMaxAttack";
+    if (i == 3) return "MergeMaxDefense";
+    if (i == 4) return "MergeMaxMana";
+    return "MergeMaxStamina";
+}
+
+function string TWR_MergeKeyProtect(int i)
+{
+    if (i == 0) return "MergeMaxPhysicalProtection";
+    if (i == 1) return "MergeMaxColdProtection";
+    if (i == 2) return "MergeMaxFireProtection";
+    if (i == 3) return "MergeMaxLightningProtection";
+    return "MergeMaxSpiritProtection";
+}
+
+// Substat limits of a merge (after the game's own merge rule has set eNew).
+function void TWR_MergeStatLimits(EquipmentParams ePar, EquipmentValues eFrom, EquipmentValues eTo, EquipmentValues eNew)
+{
+    int i, nSkill;
+    if (!TWR_MergeUnlimited()) return;
+    for (i = 0; i < 4; i++)
+        eNew.SetAddPoint(i, TWR_MergeCapped(eFrom.GetAddPoint(i), eTo.GetAddPoint(i), eNew.GetAddPoint(i), TWR_C(TWR_MergeKeyPoint(i), 0)));
+    for (i = 0; i < 6; i++)
+        eNew.SetAddParam(i, TWR_MergeCapped(eFrom.GetAddParam(i), eTo.GetAddParam(i), eNew.GetAddParam(i), TWR_C(TWR_MergeKeyParam(i), 0)));
+    for (i = 0; i < 5; i++)
+        eNew.SetAddProtect(i, TWR_MergeCapped(eFrom.GetAddProtect(i), eTo.GetAddProtect(i), eNew.GetAddProtect(i), TWR_C(TWR_MergeKeyProtect(i), 0)));
+    nSkill = TWR_C("MergeMaxSkill", TWR_DEF_MERGE_MAX_SKILL);
+    for (i = 0; i < 40; i++)
+        eNew.SetAddSkill(i, TWR_MergeCapped(eFrom.GetAddSkill(i), eTo.GetAddSkill(i), eNew.GetAddSkill(i), nSkill));
+}
+
+// Elemental percent of merged weapons and staffs, held to MergeMaxElemental (0 = no limit).
+function int TWR_MergeElementCapped(EquipmentParams ePar, EquipmentValues eFrom, EquipmentValues eTo, int nMerged)
+{
+    int nFrom, nTo;
+    if (!TWR_MergeUnlimited()) return nMerged;
+    nFrom = 0;
+    nTo = 0;
+    if (eFrom.GetWeaponExtraDamageType() >= 3) nFrom = eFrom.GetWeaponExtraDamagePercent();
+    if (eTo.GetWeaponExtraDamageType() >= 3) nTo = eTo.GetWeaponExtraDamagePercent();
+    return TWR_MergeCapped(nFrom, nTo, nMerged, TWR_C("MergeMaxElemental", 0));
+}
+
+// ---- spells and Add to Base Damage --------------------------------------------------------------------------
+// "Add to Base Damage" on gear adds to a weapon's base damage before its damage-type percents. SpellsUseBaseDamage
+// does the same for damage spells: the total of the caster's gear is added to the spell's base damage, which the
+// card then splits into its damage types. Spells without damage stay without.
+function int TWR_GearBaseDamage(unit pUnit)
+{
+    int i, n, nSum;
+    EquipmentValues eVal;
+    if (pUnit == null) return 0;
+    nSum = 0;
+    n = pUnit.GetEquipmentCount();
+    for (i = 0; i < n; i++)
+    {
+        eVal = pUnit.GetEquipmentValuesOnIndex(i);
+        if (eVal != null) nSum += eVal.GetAddParam(1);
+    }
+    return nSum;
+}
+
+// Concentration (and any spell named in the INI's lasting list later) keeps working for its whole duration
+// instead of being used up by the next missile (InitMagicMissile).
+function int TWR_EnhanceLasts(PotionValues ptVal)
+{
+    string strID;
+    strID = ptVal.GetCustomObjectID();
+    if (strID.EqualNoCase("MAGIC_CONCENTRATION") && TWR_Value("ConcentrationLasts", TWR_DEF_CONCENTRATION_LASTS)) return 1;
+    if (strID.EqualNoCase("MAGIC_OVERPOWER") && TWR_Value("OverpowerLasts", TWR_DEF_OVERPOWER_LASTS)) return 1;
+    if (strID.EqualNoCase("MAGIC_SUMMONINGAURA") && TWR_Value("SummoningAuraLasts", TWR_DEF_AURA_LASTS)) return 1;
+    return 0;
+}
+
+function int TWR_SpellBaseDamage(unit pUnit, int nDamage)
+{
+    if (nDamage <= 0) return nDamage;
+    if (!TWR_CF("SpellsUseBaseDamage", TWR_DEF_SPELL_BASE_DAMAGE)) return nDamage;
+    return nDamage + TWR_GearBaseDamage(pUnit);
+}
+
+#endif // TWR_ITEMS_ECH

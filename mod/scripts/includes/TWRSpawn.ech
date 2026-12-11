@@ -1,0 +1,443 @@
+// =====================================================================================
+//  TW Respawn - random encounters
+//
+//  Now and then drops an enemy pack, or a single strong monster (ogre, cyclops, daemon,
+//  dragon...), somewhere around the hero: not on top of them, not in towns, and not tied
+//  to any spawn marker. The kind of enemy is chosen around the hero's level, sometimes
+//  lower, never far above. Areas whose own monsters top out well below the hero's level
+//  ("outleveled" areas) get encounters more often.
+//
+//  Uses the game's own enemy creation (the same call the night-time Taint undead use), so
+//  creatures get the usual equipment, loot and level scaling. They are tagged "TWRR",
+//  removed when the area unloads, and cleaned up when left far behind.
+//
+//  Included by TwoWorldsEnemies.ec after its declarations: it uses the original globals
+//  g12 (marker name per enemy class) and g13 (party per enemy class), and sub_29922
+//  (CreateEnemy). No new script variables: state is kept in hero attributes.
+// =====================================================================================
+
+#define TWR_SPAWN_TAG       "TWRR"      // unit attribute: game tick + 1 when created by us
+#define TWR_SPAWN_NEXT      "TWRS_N"    // hero attribute: game tick of the next attempt
+#define TWR_SPAWN_RETRY     900         // ticks (30 s) before retrying a blocked attempt
+#define TWR_A_PER_METER     64          // world units per meter (the game's M2A)
+
+// Kinds of enemy class for random encounters.
+#define TWR_KIND_NONE       0           // never used (broken, quest or faction units)
+#define TWR_KIND_PACK       1           // a group
+#define TWR_KIND_SOLO       2           // one strong monster
+#define TWR_KIND_DRAGON     3           // one dragon (also needs AllowDragons)
+
+// Level data and kind of each enemy class (eClass* 0..62), from the game's own spawn tables, for the
+// STRONGEST member of the group: nMin = the level it never goes below, nMax = its cap, nBonus = levels
+// it gets on top of the hero's (an orc chief is hero level + 3).
+function int TWR_ClassInfo(int c, int& nMin, int& nMax, int& nBonus)
+{
+    nMin = 0;
+    nMax = 0;
+    nBonus = 0;
+    if (c == 0 ) { nMin = 7 ; nMax = 15 ; nBonus = 2; return TWR_KIND_PACK; }                      // wolves, boars, black bears
+    if (c == 1 ) { nMin = 4 ; nMax = 45 ; nBonus = 0; return TWR_KIND_PACK; }                      // bandits
+    if (c == 2 ) { nMin = 10; nMax = 40 ; nBonus = 0; return TWR_KIND_SOLO; }                      // headless daemon ("Tulok")
+    if (c == 3 ) { nMin = 6 ; nMax = 15 ; nBonus = 0; return TWR_KIND_PACK; }                      // goblins
+    if (c == 4 ) { nMin = 15; nMax = 50 ; nBonus = 0; return TWR_KIND_PACK; }                      // flesh golems
+    if (c == 5 ) { nMin = 30; nMax = 50 ; nBonus = 0; return TWR_KIND_PACK; }                      // wood golems
+    if (c == 6 ) { nMin = 30; nMax = 50 ; nBonus = 2; return TWR_KIND_PACK; }                      // steel golems
+    if (c == 7 ) { nMin = 30; nMax = 50 ; nBonus = 0; return TWR_KIND_PACK; }                      // stone golems
+    if (c == 8 ) { nMin = 20; nMax = 40 ; nBonus = 0; return TWR_KIND_PACK; }                      // scorpions
+    if (c == 9 ) { nMin = 25; nMax = 50 ; nBonus = 0; return TWR_KIND_PACK; }                      // lizardmen
+    if (c == 10) { nMin = 25; nMax = 50 ; nBonus = 0; return TWR_KIND_PACK; }                      // mantis
+    if (c == 11) { nMin = 20; nMax = 40 ; nBonus = 3; return TWR_KIND_PACK; }                      // orcs (chief: 20+)
+    if (c == 12) { nMin = 25; nMax = 50 ; nBonus = 3; return TWR_KIND_PACK; }                      // black orcs
+    if (c == 13) { nMin = 3 ; nMax = 8  ; nBonus = 0; return TWR_KIND_PACK; }                      // raptors I
+    if (c == 14) { nMin = 25; nMax = 40 ; nBonus = 0; return TWR_KIND_PACK; }                      // yetis
+    if (c == 15) { nMin = 10; nMax = 30 ; nBonus = 0; return TWR_KIND_PACK; }                      // spiders
+    if (c == 16) { nMin = 6 ; nMax = 30 ; nBonus = 0; return TWR_KIND_PACK; }                      // ghouls
+    if (c == 17) { nMin = 15; nMax = 20 ; nBonus = 0; return TWR_KIND_PACK; }                      // undead animals
+    if (c == 18) { nMin = 5 ; nMax = 10 ; nBonus = 0; return TWR_KIND_PACK; }                      // zombies I
+    if (c == 19) { nMin = 6 ; nMax = 25 ; nBonus = 2; return TWR_KIND_PACK; }                      // skeletons
+    if (c == 20) { nMin = 40; nMax = 50 ; nBonus = 0; return TWR_KIND_PACK; }                      // minions
+    if (c == 21) { nMin = 15; nMax = 30 ; nBonus = 0; return TWR_KIND_PACK; }                      // sea guys
+    if (c == 22) { nMin = 10; nMax = 40 ; nBonus = 0; return TWR_KIND_PACK; }                      // insect guys
+    if (c == 23) { nMin = 20; nMax = 30 ; nBonus = 3; return TWR_KIND_PACK; }                      // snow orcs
+    if (c == 24) { nMin = 15; nMax = 40 ; nBonus = 0; return TWR_KIND_PACK; }                      // jackal men
+    if (c == 25) { nMin = 40; nMax = 100; nBonus = 0; return TWR_KIND_DRAGON; }                    // dragon
+    if (c == 27) { nMin = 40; nMax = 90 ; nBonus = 0; return TWR_KIND_DRAGON; }                    // stone dragon
+    if (c == 28) { nMin = 40; nMax = 100; nBonus = 0; return TWR_KIND_DRAGON; }                    // lava dragon
+    if (c == 29) { nMin = 20; nMax = 25 ; nBonus = 0; return TWR_KIND_PACK; }                      // snow animals (white bears: 20+)
+    if (c == 30) { nMin = 15; nMax = 50 ; nBonus = 0; return TWR_KIND_PACK; }                      // necromancers
+    if (c == 31) { nMin = 3 ; nMax = 12 ; nBonus = 0; return TWR_KIND_PACK; }                      // small goblins
+    if (c == 32) { nMin = 30; nMax = 60 ; nBonus = 0; return TWR_KIND_PACK; }                      // hellmasters
+    if (c == 33) { nMin = 15; nMax = 40 ; nBonus = 0; return TWR_KIND_PACK; }                      // dead knights
+    if (c == 34) { nMin = 6 ; nMax = 15 ; nBonus = 0; return TWR_KIND_PACK; }                      // hostile dwarves
+    if (c == 37) { nMin = 15; nMax = 60 ; nBonus = 0; return TWR_KIND_SOLO; }                      // ogre
+    if (c == 38) { nMin = 30; nMax = 55 ; nBonus = 0; return TWR_KIND_SOLO; }                      // cyclops
+    if (c == 39) { nMin = 25; nMax = 75 ; nBonus = 0; return TWR_KIND_PACK; }                      // hideous
+    if (c == 40) { nMin = 30; nMax = 50 ; nBonus = 0; return TWR_KIND_PACK; }                      // mummies
+    if (c == 41) { nMin = 30; nMax = 50 ; nBonus = 0; return TWR_KIND_SOLO; }                      // ent
+    if (c == 42) { nMin = 10; nMax = 25 ; nBonus = 2; return TWR_KIND_PACK; }                      // wolves and brown bears (bears: 10+)
+    if (c == 43) { nMin = 8 ; nMax = 15 ; nBonus = 0; return TWR_KIND_PACK; }                      // raptors II
+    if (c == 44) { nMin = 15; nMax = 20 ; nBonus = 0; return TWR_KIND_PACK; }                      // raptors III
+    if (c == 45) { nMin = 20; nMax = 25 ; nBonus = 0; return TWR_KIND_PACK; }                      // raptors IV
+    if (c == 46) { nMin = 15; nMax = 19 ; nBonus = 0; return TWR_KIND_PACK; }                      // wyverns I
+    if (c == 47) { nMin = 19; nMax = 25 ; nBonus = 0; return TWR_KIND_PACK; }                      // wyverns II
+    if (c == 48) { nMin = 25; nMax = 30 ; nBonus = 0; return TWR_KIND_PACK; }                      // wyverns III
+    if (c == 49) { nMin = 10; nMax = 20 ; nBonus = 0; return TWR_KIND_PACK; }                      // ice skeletons
+    if (c == 50) { nMin = 18; nMax = 55 ; nBonus = 0; return TWR_KIND_PACK; }                      // red/black skeletons
+    if (c == 51) { nMin = 18; nMax = 25 ; nBonus = 0; return TWR_KIND_PACK; }                      // skeleton mix
+    if (c == 52) { nMin = 10; nMax = 20 ; nBonus = 0; return TWR_KIND_PACK; }                      // zombies II
+    if (c == 53) { nMin = 20; nMax = 30 ; nBonus = 0; return TWR_KIND_PACK; }                      // zombies III
+    if (c == 54) { nMin = 25; nMax = 60 ; nBonus = 0; return TWR_KIND_SOLO; }                      // wingless daemon
+    if (c == 55) { nMin = 30; nMax = 75 ; nBonus = 0; return TWR_KIND_SOLO; }                      // daemon lord
+    if (c == 56) { nMin = 30; nMax = 35 ; nBonus = 0; return TWR_KIND_PACK; }                      // wyverns IV
+    if (c == 57) { nMin = 6 ; nMax = 10 ; nBonus = 0; return TWR_KIND_PACK; }                      // gray wolves
+    if (c == 58) { nMin = 10; nMax = 10 ; nBonus = 0; return TWR_KIND_PACK; }                      // dragonflies
+    if (c == 59) { nMin = 15; nMax = 20 ; nBonus = 0; return TWR_KIND_PACK; }                      // deadmeat
+    if (c == 60) { nMin = 20; nMax = 20 ; nBonus = 0; return TWR_KIND_PACK; }                      // khans
+    if (c == 61) { nMin = 20; nMax = 20 ; nBonus = 0; return TWR_KIND_PACK; }                      // skulls
+    // 26 white dragon (no level data: would be level 0), 35/36 faction soldiers, 62 quest ghosts
+    return TWR_KIND_NONE;
+}
+
+// The level the strongest creature of a class gets against a hero of level nHero (before the
+// difficulty factor: Easy x0.6, Hard x1.4, which applies to every enemy in the game alike).
+function int TWR_LevelAt(int nMin, int nMax, int nBonus, int nHero)
+{
+    int n;
+    n = nHero + nBonus;
+    if (n > nMax) n = nMax;
+    if (n < nMin) n = nMin;
+    return n;
+}
+
+// Live units of parties nFirst..nLast within nRange of (nX, nY).
+function int TWR_CountUnits(mission m, int nX, int nY, int nRange, int nFirst, int nLast)
+{
+    int anParties[];
+    int i;
+    int n;
+    int nCount;
+    unit u;
+
+    for (i = nFirst; i <= nLast; i++) anParties.Add(i);
+    nCount = 0;
+    m.SearchUnitsInArea(nX, nY, nRange, anParties);
+    n = m.GetSearchUnitsInAreaCount();
+    for (i = 0; i < n; i++)
+    {
+        u = m.GetSearchUnitInArea(i);
+        if (u != null && u.IsLive()) nCount++;
+    }
+    m.ClearSearchUnitsInAreaArray();
+    return nCount;
+}
+
+// How strong the enemies of this area are for this hero: the average level the creatures
+// of the spawn markers within nRange would have. 0 when there are no markers around.
+function int TWR_AreaLevel(mission m, int nX, int nY, int nRange, int nHero)
+{
+    int c;
+    int n;
+    int nMin;
+    int nMax;
+    int nBonus;
+    int nSum;
+    int nCount;
+
+    nSum = 0;
+    nCount = 0;
+    for (c = 0; c < 63; c++)
+    {
+        if (TWR_ClassInfo(c, nMin, nMax, nBonus) == TWR_KIND_NONE) continue;
+        n = m.GetMarkersCountInRange(g12[c], nX, nY, nRange);
+        if (n <= 0) continue;
+        nSum += n * TWR_LevelAt(nMin, nMax, nBonus, nHero);
+        nCount += n;
+    }
+    if (nCount == 0) return 0;
+    return nSum / nCount;
+}
+
+// Weighted random enemy class for a hero of level nHero, or -1. bSolo picks a single strong monster
+// (dragons only with nDragonAbove >= 0), otherwise a pack. A class is allowed when its strongest
+// creature would be at most nAbove (dragons: nDragonAbove) levels above the hero. Classes at the
+// hero's level weigh 100; each level of difference costs nBias, down to a floor of 2.
+function int TWR_PickClass(int nHero, int bSolo, int nAbove, int nDragonAbove, int nBias)
+{
+    int anClass[];
+    int anWeight[];
+    int c;
+    int nKind;
+    int nMin;
+    int nMax;
+    int nBonus;
+    int nLevel;
+    int nGap;
+    int nWeight;
+    int nTotal;
+    int r;
+    int i;
+
+    nTotal = 0;
+    for (c = 0; c < 63; c++)
+    {
+        nKind = TWR_ClassInfo(c, nMin, nMax, nBonus);
+        if (nKind == TWR_KIND_NONE) continue;
+        if (bSolo && nKind == TWR_KIND_PACK) continue;
+        if (!bSolo && nKind != TWR_KIND_PACK) continue;
+
+        nLevel = TWR_LevelAt(nMin, nMax, nBonus, nHero);
+        if (nKind == TWR_KIND_DRAGON)
+        {
+            if (nDragonAbove < 0 || nLevel > nHero + nDragonAbove) continue;
+        }
+        else if (nLevel > nHero + nAbove) continue;
+        nGap = nHero - nLevel;
+        if (nGap < 0) nGap = -nGap;
+        nWeight = 100 - nGap * nBias;
+        if (nWeight < 2) nWeight = 2;
+        anClass.Add(c);
+        anWeight.Add(nWeight);
+        nTotal += nWeight;
+    }
+    if (nTotal <= 0) return -1;
+    r = Rand(nTotal);
+    for (i = 0; i < anClass.GetSize(); i++)
+    {
+        if (r < anWeight[i]) return anClass[i];
+        r -= anWeight[i];
+    }
+    return anClass[anClass.GetSize() - 1];
+}
+
+// A random walkable point between nMin and nMax (world units) from the hero, away from towns.
+function int TWR_FindSpot(mission m, int nHX, int nHY, int nMin, int nMax, int nTownRange, int& nX, int& nY)
+{
+    int nTry;
+    int dx;
+    int dy;
+    int d2;
+    int x;
+    int y;
+
+    for (nTry = 0; nTry < 24; nTry++)
+    {
+        dx = Rand(2 * nMax + 1) - nMax;
+        dy = Rand(2 * nMax + 1) - nMax;
+        d2 = dx * dx + dy * dy;
+        if (d2 < nMin * nMin || d2 > nMax * nMax) continue;
+        x = nHX + dx;
+        y = nHY + dy;
+        if (x < 0 || y < 0) continue;
+        if (!m.IsGoodPointForUnit(x, y)) continue;
+        if (nTownRange > 0 && TWR_CountUnits(m, x, y, nTownRange, 25, 42) > 0) continue;
+        nX = x;
+        nY = y;
+        return 1;
+    }
+    return 0;
+}
+
+// Removes our creatures left more than nFar away; returns how many of them are still alive.
+function int TWR_CleanupSpawns(mission m, unit uHero, int nFar)
+{
+    int anParties[];
+    int i;
+    int n;
+    int nTag;
+    int nAlive;
+    unit u;
+
+    for (i = 18; i <= 23; i++) anParties.Add(i);
+    nAlive = 0;
+    m.SearchUnitsInArea(64 * 256, 64 * 256, 64 * 256, anParties);
+    n = m.GetSearchUnitsInAreaCount();
+    for (i = 0; i < n; i++)
+    {
+        u = m.GetSearchUnitInArea(i);
+        if (u == null || !u.IsLive()) continue;
+        nTag = 0;
+        u.GetAttribute(TWR_SPAWN_TAG, nTag);
+        if (nTag <= 0) continue;
+        if (nFar > 0 && u.DistanceTo(uHero) > nFar) u.RemoveObject();
+        else nAlive++;
+    }
+    m.ClearSearchUnitsInAreaArray();
+    return nAlive;
+}
+
+// Tags the creatures just created at (nX, nY) and, with bHunt, sends them toward the hero.
+function int TWR_TagNewSpawns(mission m, int nX, int nY, int nParty, unit uHero, int bHunt, int nNow)
+{
+    int anParties[];
+    int i;
+    int n;
+    int nTag;
+    int nTagged;
+    unit u;
+
+    anParties.Add(nParty);
+    nTagged = 0;
+    m.SearchUnitsInArea(nX, nY, 20 * TWR_A_PER_METER, anParties);
+    n = m.GetSearchUnitsInAreaCount();
+    for (i = 0; i < n; i++)
+    {
+        u = m.GetSearchUnitInArea(i);
+        if (u == null || !u.IsLive()) continue;
+        nTag = 0;
+        u.GetAttribute(TWR_SPAWN_TAG, nTag);
+        if (nTag > 0) continue;
+        u.SetAttribute(TWR_SPAWN_TAG, nNow + 1);
+        if (bHunt) u.CommandMoveAttack(uHero.GetLocationX() + 128 * (Rand(5) - 2), uHero.GetLocationY() + 128 * (Rand(5) - 2), 0);
+        nTagged++;
+    }
+    m.ClearSearchUnitsInAreaArray();
+    return nTagged;
+}
+
+// Called every few seconds per player from the enemy script's main loop.
+function void TWR_RandomSpawnTick(mission m, unit uHero)
+{
+    string strText;
+    int nNow;
+    int nNext;
+    int nHero;
+    int nHX;
+    int nHY;
+    int nArea;
+    int nGap;
+    int nRate;
+    int nStart;
+    int nInterval;
+    int bSolo;
+    int nAbove;
+    int nSoloAbove;
+    int nDragonAbove;
+    int nClass;
+    int nMin;
+    int nMax;
+    int nX;
+    int nY;
+    int nTagged;
+
+    int i;
+    int nPlayers;
+
+    if (uHero == null || !uHero.IsLive()) return;
+    // settings status, a minute after the area loaded (no screen text during loading or the intro)
+    nNow = GetCampaign().GetGameTick();
+    nNext = 0;
+    m.GetAttribute("TWRS_ST", nNext);
+    if (nNext > 0 && nNow - nNext >= TWR_TICKS_PER_MINUTE)
+    {
+        m.SetAttribute("TWRS_ST", 0);
+        TWR_Status();
+    }
+    // single player only: online modes use this script too
+    nPlayers = 0;
+    for (i = 0; i < GetPlayersCnt(); i++) if (IsPlayer(i)) nPlayers++;
+    if (nPlayers != 1) return;
+    nNow = GetCampaign().GetGameTick();
+    nNext = 0;
+    uHero.GetAttribute(TWR_SPAWN_NEXT, nNext);
+    if (nNext > 0 && nNow < nNext) return;     // nothing due: no file access at all
+
+    if (!TWR_Feature("RandomSpawns", TWR_DEF_RANDOM_SPAWNS))
+    {
+        uHero.SetAttribute(TWR_SPAWN_NEXT, nNow + TWR_SPAWN_RETRY);
+        return;
+    }
+    nInterval = TWR_Ticks("RandomSpawnMinutes", TWR_DEF_RANDOM_MINUTES);
+    if (nInterval < TWR_SPAWN_RETRY) nInterval = TWR_SPAWN_RETRY;
+    if (nNext == 0)
+    {
+        // first time (new game or mod just installed): start the clock, no instant ambush
+        uHero.SetAttribute(TWR_SPAWN_NEXT, nNow + nInterval / 2 + Rand(nInterval + 1));
+        return;
+    }
+
+    // Blocked situations: try again in 30 seconds.
+    uHero.SetAttribute(TWR_SPAWN_NEXT, nNow + TWR_SPAWN_RETRY);
+    if (uHero.IsInDialogTalk()) return;
+    if (m.IsUndergroundLevel() && !TWR_Value("SpawnUnderground", TWR_DEF_SPAWN_UNDERGROUND)) return;
+    uHero.GetLocation(nHX, nHY);
+    if (TWR_CountUnits(m, nHX, nHY, TWR_Value("TownSafeDistance", TWR_DEF_TOWN_SAFE) * TWR_A_PER_METER, 25, 42) > 0)
+    {
+        TWR_Debug("TW Respawn: random encounter waits - town or people nearby");
+        return;
+    }
+    if (TWR_CleanupSpawns(m, uHero, TWR_Value("DespawnDistance", TWR_DEF_DESPAWN) * TWR_A_PER_METER) >= TWR_Value("MaxActiveSpawns", TWR_DEF_MAX_ACTIVE))
+    {
+        TWR_Debug("TW Respawn: random encounter waits - MaxActiveSpawns reached");
+        return;
+    }
+    if (TWR_CountUnits(m, nHX, nHY, TWR_Value("SpawnDistanceMax", TWR_DEF_SPAWN_MAX) * TWR_A_PER_METER, 18, 23) >= TWR_Value("MaxNearbyEnemies", TWR_DEF_MAX_NEARBY))
+    {
+        TWR_Debug("TW Respawn: random encounter waits - enough enemies around already");
+        return;
+    }
+
+    // What to spawn. Safeguards: nothing before EncounterMinHeroLevel; up to SafeLevel nothing above
+    // the hero's own level; single strong monsters from SoloMinHeroLevel, dragons from DragonMinHeroLevel.
+    nHero = uHero.GetUnitValues().GetLevel();
+    if (nHero < TWR_Value("EncounterMinHeroLevel", TWR_DEF_ENC_MIN_LEVEL)) return;
+    nAbove = TWR_Value("PackLevelsAbove", TWR_DEF_PACK_ABOVE);
+    nSoloAbove = TWR_Value("SoloLevelsAbove", TWR_DEF_SOLO_ABOVE);
+    nDragonAbove = -1;
+    if (TWR_Value("AllowDragons", TWR_DEF_ALLOW_DRAGONS) && nHero >= TWR_Value("DragonMinHeroLevel", TWR_DEF_DRAGON_MIN_LEVEL))
+        nDragonAbove = TWR_Value("DragonLevelsAbove", TWR_DEF_DRAGON_ABOVE);
+    if (nHero <= TWR_Value("SafeLevel", TWR_DEF_SAFE_LEVEL))
+    {
+        nAbove = 0;
+        nSoloAbove = 0;
+    }
+    bSolo = 0;
+    if (nHero >= TWR_Value("SoloMinHeroLevel", TWR_DEF_SOLO_MIN_LEVEL) && Rand(100) < TWR_Value("SoloChance", TWR_DEF_SOLO_CHANCE)) bSolo = 1;
+    nClass = -1;
+    if (bSolo) nClass = TWR_PickClass(nHero, 1, nSoloAbove, nDragonAbove, TWR_Value("LevelBias", TWR_DEF_LEVEL_BIAS));
+    if (nClass < 0)
+    {
+        bSolo = 0;
+        nClass = TWR_PickClass(nHero, 0, nAbove, -1, TWR_Value("LevelBias", TWR_DEF_LEVEL_BIAS));
+    }
+    if (nClass < 0) return;
+
+    // Where.
+    nMin = TWR_Value("SpawnDistanceMin", TWR_DEF_SPAWN_MIN) * TWR_A_PER_METER;
+    nMax = TWR_Value("SpawnDistanceMax", TWR_DEF_SPAWN_MAX) * TWR_A_PER_METER;
+    if (nMax < nMin + 10 * TWR_A_PER_METER) nMax = nMin + 10 * TWR_A_PER_METER;
+    if (!TWR_FindSpot(m, nHX, nHY, nMin, nMax, TWR_Value("TownSafeDistance", TWR_DEF_TOWN_SAFE) * TWR_A_PER_METER, nX, nY))
+    {
+        TWR_Debug("TW Respawn: random encounter waits - no open ground found");
+        return;
+    }
+
+    // Spawn: the game's CreateEnemy (level scaling, equipment, loot), no marker, removed on unload.
+    sub_29922(m, nX, nY, m.GetMissionNum(), nClass, g13[nClass], 0, 0, 1, 0);
+    nTagged = TWR_TagNewSpawns(m, nX, nY, g13[nClass], uHero, TWR_Value("HuntPlayer", TWR_DEF_HUNT), nNow);
+
+    // When the next one comes: sooner in areas the hero has outleveled.
+    nArea = TWR_AreaLevel(m, nHX, nHY, TWR_Value("AreaRadius", TWR_DEF_AREA_RADIUS) * TWR_A_PER_METER, nHero);
+    nRate = 100;
+    if (nArea > 0)
+    {
+        nStart = TWR_Value("OutleveledStart", TWR_DEF_OUTLEVEL_START);
+        nGap = nHero - nArea;
+        if (nGap > nStart)
+        {
+            nRate = 100 + (nGap - nStart) * TWR_Value("OutleveledBonus", TWR_DEF_OUTLEVEL_BONUS);
+            if (nRate > 100 + TWR_Value("OutleveledMaxBonus", TWR_DEF_OUTLEVEL_MAX)) nRate = 100 + TWR_Value("OutleveledMaxBonus", TWR_DEF_OUTLEVEL_MAX);
+        }
+    }
+    nInterval = nInterval * 100 / nRate;
+    if (nInterval < TWR_SPAWN_RETRY) nInterval = TWR_SPAWN_RETRY;
+    uHero.SetAttribute(TWR_SPAWN_NEXT, nNow + nInterval / 2 + Rand(nInterval + 1));
+
+    if (TWR_Value("AnnounceSpawns", TWR_DEF_ANNOUNCE))
+    {
+        if (bSolo) TWR_Say("The ground trembles. Something big is near...");
+        else TWR_Say("You hear movement nearby...");
+    }
+    strText.Format("TW Respawn: random %s x%d (hero %d, area %d, rate %d pct) %dm away", g12[nClass], nTagged, nHero, nArea, nRate,
+        uHero.DistanceTo(nX, nY) / TWR_A_PER_METER);
+    TWR_Debug(strText);
+}

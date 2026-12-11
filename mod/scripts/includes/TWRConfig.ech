@@ -1,0 +1,238 @@
+// =====================================================================================
+//  TW Respawn - shared settings reader
+//
+//  Settings come from  <game folder>\Mods\TWRespawn.ini  (simple  Key = Value  lines;
+//  [sections], blank lines and anything after ; or # are ignored; keys are not case
+//  sensitive). Every setting has a built-in default, so a missing file or a missing
+//  line simply means "default".
+//
+//  The file is read again each time a value is needed, so edits apply without
+//  restarting the game. Nothing here adds script variables: a save's variable block
+//  keeps its size, which keeps saves patchable with TW1_SavegamePatcher.
+// =====================================================================================
+#ifndef TWR_CONFIG_ECH
+#define TWR_CONFIG_ECH
+
+#define TWR_CONFIG_FILE      "Mods\\TWRespawn.ini"
+#define TWR_TICKS_PER_MINUTE 1800        // the game runs 30 ticks per second
+
+// Defaults used when the file or a line is missing.
+#define TWR_DEF_ENABLED             1
+#define TWR_DEF_SHOW_MESSAGES       1
+#define TWR_DEF_DEBUG               0
+#define TWR_DEF_CHEST_REFILL        1
+#define TWR_DEF_CHEST_MINUTES       60
+#define TWR_DEF_CHEST_RELOCK        1
+#define TWR_DEF_CHEST_ONLY_EMPTY    0
+#define TWR_DEF_CHEST_CLEAR         0
+#define TWR_DEF_CHEST_ALL           1       // hand-placed containers refill too (RPGCompute)
+#define TWR_DEF_HARD_XP             1       // Hard difficulty gives more experience
+#define TWR_DEF_HARD_XP_PCT         150     // experience on Hard, percent
+#define TWR_DEF_ENEMY_RESPAWN       1
+#define TWR_DEF_ENEMY_MINUTES       60
+#define TWR_DEF_TOWN_FORGIVE        1
+#define TWR_DEF_TOWN_MINUTES        60
+#define TWR_DEF_RANDOM_SPAWNS       1
+#define TWR_DEF_RANDOM_MINUTES      8
+#define TWR_DEF_SPAWN_MIN           45      // meters
+#define TWR_DEF_SPAWN_MAX           80      // meters
+#define TWR_DEF_SOLO_CHANCE         20      // percent
+#define TWR_DEF_ALLOW_DRAGONS       1
+#define TWR_DEF_PACK_ABOVE          2       // levels
+#define TWR_DEF_SOLO_ABOVE          3       // levels
+#define TWR_DEF_ENC_MIN_LEVEL       3       // hero level before any random encounter
+#define TWR_DEF_SAFE_LEVEL          10      // up to this hero level nothing above the hero's level
+#define TWR_DEF_SOLO_MIN_LEVEL      12      // hero level before single strong monsters
+#define TWR_DEF_DRAGON_MIN_LEVEL    35      // hero level before dragons
+#define TWR_DEF_DRAGON_ABOVE        5       // levels a dragon may be above the hero
+#define TWR_DEF_LEVEL_BIAS          6       // weight lost per level below the hero
+#define TWR_DEF_AREA_RADIUS         150     // meters
+#define TWR_DEF_OUTLEVEL_START      5       // levels
+#define TWR_DEF_OUTLEVEL_BONUS      15      // percent per level
+#define TWR_DEF_OUTLEVEL_MAX        300     // percent
+#define TWR_DEF_HUNT                1
+#define TWR_DEF_MAX_NEARBY          6
+#define TWR_DEF_MAX_ACTIVE          12
+#define TWR_DEF_DESPAWN             250     // meters
+#define TWR_DEF_TOWN_SAFE           100     // meters
+#define TWR_DEF_SPAWN_UNDERGROUND   0
+#define TWR_DEF_ANNOUNCE            0
+#define TWR_DEF_FORGIVE_ON_DEATH    1       // a resurrection clears every town's charges
+#define TWR_DEF_HARD_RESPAWN        1       // Hard difficulty: resurrect at shrines instead of Game Over
+#define TWR_DEF_STAFF_SPELLS        1       // staff elemental damage boosts spells of that element
+#define TWR_DEF_STAFF_DMG_PER_PCT   10      // 1% spell damage per this many points of the staff's elemental damage
+#define TWR_DEF_STAFF_MELEE_PCT     100     // all staff melee damage, percent (applies to staffs already owned)
+#define TWR_DEF_JEWELS_ON_STAFFS    1       // elemental jewels can be put into staffs
+#define TWR_DEF_JEWEL_CURVE         1       // jewels weaken smoothly with the weapon's elemental percent
+#define TWR_DEF_JEWEL_FLOOR         10      // weakest a jewel gets, percent of its value
+#define TWR_DEF_JEWEL_FLOOR_AT      2500    // elemental percent where that weakest value is reached
+#define TWR_DEF_MERGE_ELEMENTAL     1       // merging weapons: the weaker one's elemental percent on the same curve
+#define TWR_DEF_MERGE_BEST_BASE     1       // merging keeps the better base roll (damage/armour/parry) of the two
+#define TWR_DEF_SHOW_QUALITY        1       // item tooltips show the base roll as Quality 0-100%
+#define TWR_DEF_MERGE_UNLIMITED     1       // merging never refused; each stat stops at its own limit instead
+#define TWR_DEF_MERGE_MAX_SKILL     5       // merging raises a skill at most to +5
+#define TWR_DEF_SPELL_BASE_DAMAGE   1       // gear's Add to Base Damage also adds to damage spells
+#define TWR_DEF_CONCENTRATION_PCT   10      // Concentration's missile damage bonus, percent of vanilla
+#define TWR_DEF_CONCENTRATION_LASTS 1       // Concentration works for its whole duration (vanilla: next missile only)
+#define TWR_DEF_OVERPOWER_PCT       10      // Overpower missile damage bonus per level, percent (vanilla 30)
+#define TWR_DEF_OVERPOWER_MANA_PCT  10      // Overpower extra missile mana per level, percent (vanilla 50 - 10 per level)
+#define TWR_DEF_OVERPOWER_LASTS     1       // Overpower works for its whole duration (vanilla: next missile only)
+#define TWR_DEF_AURA_LASTS          1       // Summoning Aura works for its whole duration (vanilla: next summon only)
+#define TWR_DEF_ELEMENTAL_CLASS     1       // elemental damage grows with weapon class like physical damage
+#define TWR_DEF_CLASS_FLOOR         10      // percent each weapon/armour class above 10 adds (unmodded 5)
+#define TWR_DEF_STAFF_SCHOOL_JEWELS 1       // staffs take only their school's jewel; new staffs roll that element
+#define TWR_DEF_BOOSTER_STEP        30      // percent of one card each booster card past the 5th adds (unmodded 0)
+#define TWR_DEF_MANA_PER_CARD       5       // percent more mana per stacked spell card, compounding
+#define TWR_DEF_SUMMON_SCALING      1       // summons grow with skill, cards and staff class
+#define TWR_DEF_SUMMON_PER_SKILL    1       // summon levels per school skill point above the card's requirement
+#define TWR_DEF_SUMMON_PER_CARD     1       // summon levels per extra spell card
+#define TWR_DEF_SUMMON_PER_CLASS    2       // summon levels per class of the equipped staff above 1
+#define TWR_DEF_SUMMON_HERO_FLOOR   0       // summons at least this percent of the hero's level (0 = off)
+#define TWR_DEF_SUMMON_MAX_ABOVE    5       // the mod never raises a summon above hero level + this (-1 = no limit)
+#define TWR_DEF_SUMMON_BOOST        10      // summon damage/protection percent per spell-level booster (first 5)
+#define TWR_DEF_SUMMON_BOOST_AFTER5 5       // ... per spell-level booster after the 5th
+#define TWR_DEF_SUMMON_FLAT_PROT    10      // protection a summon lacking one gets: level x this x bonus / 100
+#define TWR_DEF_MANA_CURVE          1       // mana savers follow the mod's curve
+#define TWR_DEF_MANA_FIRST_PCT      10      // percent off with 1 mana saver
+#define TWR_DEF_MANA_MAX_PCT        90      // percent off with ManaSaverCards savers
+#define TWR_DEF_MANA_CARDS          50      // savers needed for the maximum
+#define TWR_DEF_MANA_WP_PCT         50      // then per card: this percent of Willpower off as a flat amount
+#define TWR_DEF_SUMMON_SECOND       0       // school skill for a 2nd summon per cast (0 = off)
+#define TWR_DEF_SUMMON_THIRD        0       // school skill for a 3rd summon per cast (0 = off)
+#define TWR_DEF_LEVEL_AFTER5        1       // levels each spell-level/summon-level booster past the 5th adds (unmodded 0)
+#define TWR_DEF_STAFF_LEVELS        1       // new staffs get a level near the hero's (unmodded: tier x 5)
+#define TWR_DEF_STAFF_LEVEL_BONUS   20      // ... up to this many percent above the hero's level
+#define TWR_DEF_STAFF_MAX_LEVEL     54      // ... never above this level (0 = no limit)
+#define TWR_DEF_STAFF_TIERS         1       // a staff's tier (Apprentice..Archmage) scales its damage
+#define TWR_DEF_ROBE_STATS          1       // robes roll spell crit / Willpower conversion stats
+#define TWR_DEF_ROBE_LEVEL_MAX      50      // robe level that reaches the top of the ranges
+#define TWR_DEF_ROBE_LEVEL_WEIGHT   70      // percent of a robe's strength from its level (rest: its tier)
+#define TWR_DEF_ROBE_RANDOM         15      // +- percent of random spread per stat
+#define TWR_DEF_ROBE_CHANCE         20      // percent chance of a 1st main stat, then of a 2nd, then of a 3rd
+#define TWR_DEF_ROBE_MIN            10      // weakest main stat value, percent
+#define TWR_DEF_ROBE_MAX            75      // strongest main stat value, percent
+#define TWR_DEF_CRIT_BASE_CHANCE    5       // spell crit chance the hero has without a robe, percent
+#define TWR_DEF_CRIT_BASE_DAMAGE    50      // spell crit damage without a robe; a robe's adds to it
+
+function int TWR_IsBlank(int c)
+{
+    if (c == ' ' || c == 9 || c == 13 || c == 10) return 1;
+    return 0;
+}
+
+// Integer value of strKey, or nDefault when the file or the key is missing or the value is not a number.
+function int TWR_Value(string strKey, int nDefault)
+{
+    string astrLines[];
+    string strLine;
+    string strName;
+    string strValue;
+    int i;
+    int j;
+    int c;
+    int nLen;
+    int nEq;
+    int nValue;
+
+    if (!CheckFileExist(TWR_CONFIG_FILE)) return nDefault;
+    ReadTextFile(TWR_CONFIG_FILE, astrLines, 0);
+    for (i = 0; i < astrLines.GetSize(); i++)
+    {
+        strLine = astrLines[i];
+        nLen = strLine.GetLength();
+        nEq = -1;
+        for (j = 0; j < nLen; j++)
+        {
+            c = GetChar(strLine, j);
+            if (c == ';' || c == '#' || c == '[') break;
+            if (c == '=')
+            {
+                nEq = j;
+                break;
+            }
+        }
+        if (nEq < 1) continue;
+
+        strName = strLine;
+        strName.Left(nEq);
+        while (strName.GetLength() > 0 && TWR_IsBlank(GetChar(strName, 0))) strName.Mid(1);
+        while (strName.GetLength() > 0 && TWR_IsBlank(GetChar(strName, strName.GetLength() - 1))) strName.Left(strName.GetLength() - 1);
+        if (!strName.EqualNoCase(strKey)) continue;
+
+        strValue = strLine;
+        strValue.Mid(nEq + 1);
+        while (strValue.GetLength() > 0 && TWR_IsBlank(GetChar(strValue, 0))) strValue.Mid(1);
+        nValue = nDefault;
+        if (sscanf(strValue, "%d", nValue) == 1) return nValue;
+        return nDefault;
+    }
+    return nDefault;
+}
+
+// A feature is on when both the master switch and its own switch are on.
+function int TWR_Feature(string strKey, int nDefault)
+{
+    if (!TWR_Value("Enabled", TWR_DEF_ENABLED)) return 0;
+    if (TWR_Value(strKey, nDefault)) return 1;
+    return 0;
+}
+
+// A delay setting in minutes of play, as game ticks (never negative).
+function int TWR_Ticks(string strKey, int nDefaultMinutes)
+{
+    int n;
+    n = TWR_Value(strKey, nDefaultMinutes);
+    if (n < 0) n = 0;
+    return n * TWR_TICKS_PER_MINUTE;
+}
+
+#ifndef TWR_NO_UI   // the RPG rules script has no player interface
+// Show a line of plain text in the hero's message console (player 0 in single player).
+function void TWR_Say(string strText)
+{
+    stringW strW;
+    if (!TWR_Value("ShowMessages", TWR_DEF_SHOW_MESSAGES)) return;
+    strW.Copy(strText);
+    GetCampaign().GetPlayerInterface(0).SetConsoleText(strW, 150, 1, 1);
+}
+
+// Like TWR_Say, but only with Debug = 1.
+function void TWR_Debug(string strText)
+{
+    stringW strW;
+    if (!TWR_Value("Debug", TWR_DEF_DEBUG)) return;
+    strW.Copy(strText);
+    GetCampaign().GetPlayerInterface(0).SetConsoleText(strW, 150, 1, 1);
+}
+
+// Called a minute after an area loads (from the random encounter tick). Says so if the settings file can't be
+// seen (then every setting uses its default); with Debug = 1 it lists the settings in effect.
+function void TWR_Status()
+{
+    string strText;
+    if (!CheckFileExist(TWR_CONFIG_FILE))
+    {
+        TWR_Say("TW Respawn: Mods\\TWRespawn.ini not found - using default settings.");
+        return;
+    }
+    if (!TWR_Value("Debug", TWR_DEF_DEBUG)) return;
+    strText.Format("TW Respawn: on=%d  chests=%d/%dmin relock=%d onlyEmpty=%d clear=%d",
+        TWR_Value("Enabled", TWR_DEF_ENABLED),
+        TWR_Value("ChestRefill", TWR_DEF_CHEST_REFILL), TWR_Value("ChestRefillMinutes", TWR_DEF_CHEST_MINUTES),
+        TWR_Value("ChestRelock", TWR_DEF_CHEST_RELOCK), TWR_Value("ChestOnlyWhenEmpty", TWR_DEF_CHEST_ONLY_EMPTY),
+        TWR_Value("ChestClearBeforeRefill", TWR_DEF_CHEST_CLEAR));
+    TWR_Debug(strText);
+    strText.Format("TW Respawn: enemies=%d/%dmin  towns=%d/%dmin  messages=%d",
+        TWR_Value("EnemyRespawn", TWR_DEF_ENEMY_RESPAWN), TWR_Value("EnemyRespawnMinutes", TWR_DEF_ENEMY_MINUTES),
+        TWR_Value("TownForgive", TWR_DEF_TOWN_FORGIVE), TWR_Value("TownForgiveMinutes", TWR_DEF_TOWN_MINUTES),
+        TWR_Value("ShowMessages", TWR_DEF_SHOW_MESSAGES));
+    TWR_Debug(strText);
+    strText.Format("TW Respawn: random=%d every ~%dmin  solo=%d pct  dragons=%d  hunt=%d",
+        TWR_Value("RandomSpawns", TWR_DEF_RANDOM_SPAWNS), TWR_Value("RandomSpawnMinutes", TWR_DEF_RANDOM_MINUTES),
+        TWR_Value("SoloChance", TWR_DEF_SOLO_CHANCE), TWR_Value("AllowDragons", TWR_DEF_ALLOW_DRAGONS),
+        TWR_Value("HuntPlayer", TWR_DEF_HUNT));
+    TWR_Debug(strText);
+}
+#endif // TWR_NO_UI
+
+#endif // TWR_CONFIG_ECH
