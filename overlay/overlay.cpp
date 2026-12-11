@@ -523,14 +523,26 @@ static HeroDtorFn g_heroDtor;
 
 static IDirect3DDevice9* g_dev;
 static void* g_hkPresent;
+static void RehookPresent(void* dev);
 static void CheckPresentHook()
 {
     __try {
         u8* r = *(u8**)0xAB4460;                 // renderer; [+0x7EC] = the device it presents with (0x7EADA9)
         void* dev = r ? *(void**)(r + 0x7EC) : 0;
         void* slot = dev ? (*(void***)dev)[17] : 0;
-        Log("present check: game device %p, hooked device %p, its Present %p, overlay Present %p", dev, g_dev, slot,
-            g_hkPresent);
+        HMODULE m = 0;
+        char name[MAX_PATH] = "?";
+        if (slot && GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                       (LPCSTR)slot, &m))
+            GetModuleFileNameA(m, name, MAX_PATH);
+        Log("present check: game device %p, hooked device %p, its Present %p (%s), overlay Present %p", dev, g_dev, slot,
+            name, g_hkPresent);
+        // Present was put back to the system d3d9.dll's own (the device vtable was rebuilt): hook it again. Only then:
+        // another program's hook may already call ours, and chaining to it would loop.
+        if (dev && slot != g_hkPresent && m && m == g_real) {
+            RehookPresent(dev);
+            Log("present check: hooked again");
+        }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         Log("present check failed");
     }
@@ -985,6 +997,11 @@ static void HookSlot(void* obj, int slot, void* fn, void** orig)
     *orig = vt[slot];
     vt[slot] = fn;
     VirtualProtect(&vt[slot], 4, old, &old);
+}
+
+static void RehookPresent(void* dev)
+{
+    HookSlot(dev, 17, (void*)HkPresent, (void**)&g_present);
 }
 
 static HRESULT STDMETHODCALLTYPE HkCreateDevice(IDirect3D9* d3d, UINT ad, D3DDEVTYPE t, HWND w, DWORD f,
