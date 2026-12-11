@@ -94,6 +94,7 @@ enum : DWORD {
     G_PADUI1 = 0xAA865C, G_PADUI2 = 0xA5EE64,   // both set = gamepad interface
     VT_HERODLG = 0x9D5554,       // CHeroDialog
     VT_MAGICSLOTS = 0x9D5064,    // CHeroMagicSlotsControl
+    F_FINDCONTROL = 0x5F0540,
     F_GETHERO = 0x46EDB0,        // () -> hero unit in eax
     F_RESIZE = 0x573D00,         // eax = grow (-1 keep); stdcall (array, count)
     F_VALIDATE = 0x58BAD0,       // esi = unit: unequip cards/boosters whose requirements are not met
@@ -157,14 +158,32 @@ static void RefreshControl(u8* ctrl)
     }
 }
 
+// The dialog's own lookup (0x5F0540: edi = control list at dlg+0xE4, one stack arg = control type, ret 4), the way
+// the game finds its spell slots control (type 8).
 static u8* FindMagicControl(u8* dlg)
 {
-    u8** items = *(u8***)(dlg + 0xE4 + 0xC);
-    int n = *(int*)(dlg + 0xE4 + 0x10);
-    if (!items || n <= 0 || n > 64) return 0;
-    for (int i = 0; i < n; i++)
-        if (items[i] && *(DWORD*)items[i] == VT_MAGICSLOTS) return items[i];
-    return 0;
+    u8* list = dlg + 0xE4;
+    u8* c;
+    __asm {
+        push edi
+        mov edi, list
+        push 8
+        mov eax, F_FINDCONTROL
+        call eax
+        mov c, eax
+        pop edi
+    }
+    return c;
+}
+
+static void LogControls(u8* dlg)
+{
+    u8* list = dlg + 0xE4;
+    u8** items = *(u8***)(list + 0xC);
+    int n = *(int*)(list + 0x10);
+    Log("hero screen %p tab %d: %d controls at +0xE4", dlg, *(int*)(dlg + 0x150), n);
+    for (int i = 0; items && i < n && i < 32; i++)
+        Log("  control %d: %p vtable %08lx", i, items[i], items[i] ? *(DWORD*)items[i] : 0);
 }
 
 // ---------------------------------------------------------------- spell pages
@@ -489,7 +508,14 @@ static bool FindPanel(u8** pdlg, u8** pctrl, RECT* rc)
     u8* d = g_heroDlg;
     if (!d || *(DWORD*)d != VT_HERODLG || *(int*)(d + 0x150) != 2) return false;
     u8* c = FindMagicControl(d);
-    if (!c) return false;
+    if (!c) {
+        static u8* logged;
+        if (logged != d) {
+            logged = d;
+            LogControls(d);
+        }
+        return false;
+    }
     *pdlg = d;
     *pctrl = c;
     *rc = *(RECT*)(c + 0x20);
