@@ -538,10 +538,12 @@ static void CheckPresentHook()
 
 static int __fastcall HkHeroWndProc(u8* self, void*, int msg, int wp, int lp)
 {
-    if (g_heroDlg != self) Log("hero screen open (%p)", self);
+    if (g_heroDlg != self) {
+        Log("hero screen open (%p)", self);
+        CheckPresentHook();
+    }
     g_heroDlg = self;
     g_heroSeen = GetTickCount();
-    if (g_heroDlg != self) CheckPresentHook();
     int r = g_heroWndProc(self, 0, msg, wp, lp);
     if (g_heroDlg == self) SafeNativeLabels(self);   // not after the message closed the screen
     return r;
