@@ -1,3 +1,7 @@
-# Strings the mod adds to the game (built into Language\TWRedux.lan in TWR4Slot.wd with tools/make_lan.py).
-# The label above/below the booster row (the game's own reads "Boosters:").
+# Strings the mod adds or replaces (built into Language\ZZ_TWRedux.lan in TWR4Slot.wd with tools/make_lan.py; "ZZ_" so it loads after the
+# game's own files, like the game's ZZ_special.lan, and its replacements win).
+# The label under the booster row (the game's own reads "Boosters:").
 translateTWRBoosters = Boosters
+# Gamepad hints in the hero screen ([HeroScreenPad] TriggerPages = 1: bumpers switch screens, triggers zoom the map).
+translateXPadContextMsgSetInventoryDialogTab = <F12>LB/RB - switch screens
+translateXPadContextMsgMapZoom = <F12>LT/RT - zoom out/in

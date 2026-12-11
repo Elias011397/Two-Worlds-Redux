@@ -52,3 +52,15 @@ Translation files: the exe loads every "Language\*.lan" (string at 0x5E42AC), mo
 Mod: IDC_MAGIC_BOOSTERS -> "translateTWRBoosters" (Language\TWRedux.lan "Boosters"), rc y 384 -> 512 (under the scroll);
 IDC_LABEL1 (2041, page) and IDC_LEVELTEX_AREA (1489, hint) added as CTEXT "" at rc y 341/365 with dat records
 {id, 145, -348, 0} (hero x 56..292, centred under the centre spell, y 493..541). Both ids are unused by the exe.
+
+== Hero screen gamepad (2026-12-11) ==
+CHeroDialog pad handler 0x61EE10 (thiscall, idx): 5 = Back; hotkey menu open ([[0xAB70A0]+0x190]) -> only 0xE (LT) =
+add to hotkey; else 0x61F3A0 (eax = dlg, stdcall idx: the screen's own controls via vt+0x74) first, then
+0xE/8 (LT/LB) -> 0x61E1B0(dlg, 0) previous screen, 0xF/9 (RT/RB) -> next screen, 0xB (B) -> close.
+Indices: D-pad 0..3, LB 8, RB 9, A 0xA, B 0xB, LT 0xE, RT 0xF.
+Control types (vt slot 1, RTTI): 2 MoneyWeight, 3 Statistics, 4 Skills, 5 SubObjects, 6 Inventory, 7 Alchemy,
+8 MagicSlots, 9 MagicInventory, 0xB CQuestsMapControl (vt 0x9D5294), 0xC ActiveTeleportMap, 0xD QuestsLog, 0xE Reputation.
+Map zoom: [map+0x17C] current, +0x180 min, +0x184 max (floats); zoom in 0x6134C0 (ecx = map), zoom out 0x613380
+(esi = map) - the mouse wheel (0x610CFA) and the right stick button (idx 7, 0x615F0C) use them.
+Mod ([HeroScreenPad] TriggerPages): overlay takes LT/RT: magic tab -> spell page, map -> zoom, else 0x61F3A0 only.
+Hints replaced in Language\ZZ_TWRedux.lan: translateXPadContextMsgSetInventoryDialogTab, ...MapZoom.

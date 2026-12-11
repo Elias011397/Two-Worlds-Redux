@@ -2,7 +2,7 @@
 // d3d9.dll and adds the mod's engine-side features.
 //
 //   Spell pages: the hero's spell slot list grows to Pages x 3 records; records 0..2 are the page on show (the only
-//   ones the engine lets you cast, see exe-spellpages-notes.txt). Left/Right arrow keys or D-pad Left/Right on the
+//   ones the engine lets you cast, see exe-spellpages-notes.txt). Left/Right arrow keys or LT/RT (gamepad) on the
 //   magic tab of the hero screen rotate the list by one page. The page number is kept in the list's grow-by field
 //   (+0x5B4), which the game saves and loads with the list. Exe loop patches (tools/patch_spellpages.py) keep the
 //   engine from walking hidden pages.
@@ -49,6 +49,7 @@ THUNK(16, PSGPSampleTexture)
 
 // ---------------------------------------------------------------- settings and log
 static char g_ini[MAX_PATH], g_logPath[MAX_PATH];
+static int g_triggerPages = 1;
 static int g_pagesOn = 1, g_pages = 25, g_animMs = 250, g_showPage = 1, g_labelX = 50, g_labelY = 93;
 
 static void Log(const char* fmt, ...)
@@ -82,6 +83,7 @@ static void LoadSettings()
     g_showPage = GetPrivateProfileIntA("SpellPages", "ShowPageNumber", 1, g_ini);
     g_labelX = GetPrivateProfileIntA("SpellPages", "LabelX", 50, g_ini);
     g_labelY = GetPrivateProfileIntA("SpellPages", "LabelY", 93, g_ini);
+    g_triggerPages = GetPrivateProfileIntA("HeroScreenPad", "TriggerPages", 1, g_ini);
 }
 
 // ---------------------------------------------------------------- game addresses (TwoWorlds.exe v1.7)
@@ -102,6 +104,11 @@ enum : DWORD {
     SND_CARD = 0x24,             // INTERFACE_ActionMagicCard (placing a card on a slot)
     HOOK_KEY = 0x61B918, KEY_REPEAT = 0x61BE09, KEY_HANDLED = 0x61B82B, KEY_CONT = 0x61B924,
     HOOK_PAD = 0x61EE10, PAD_CONT = 0x61EE18,
+    PAD_LB = 8, PAD_RB = 9, PAD_LT = 0xE, PAD_RT = 0xF,   // pad button indices (D-pad 0..3, B 0xB)
+    F_SCREENPAD = 0x61F3A0,      // eax = hero dialog; stdcall (idx): the current screen's own pad handling
+    VT_QUESTSMAP = 0x9D5294,     // CQuestsMapControl (type 0xB): zoom [+0x17C], min [+0x180], max [+0x184]
+    F_MAPZOOMIN = 0x6134C0,      // ecx = map (what the mouse wheel and the right stick button call)
+    F_MAPZOOMOUT = 0x613380,     // esi = map
 };
 static const u8 ORIG_KEY[12] = {0x39, 0x2D, 0x34, 0x83, 0xAA, 0x00, 0x0F, 0x85, 0xE5, 0x04, 0x00, 0x00};
 static const u8 ORIG_PAD[8] = {0x56, 0x8B, 0x74, 0x24, 0x08, 0x83, 0xFE, 0x05};
@@ -160,14 +167,14 @@ static void RefreshControl(u8* ctrl)
 
 // The dialog's own lookup (0x5F0540: edi = control list at dlg+0xE4, one stack arg = control type, ret 4), the way
 // the game finds its spell slots control (type 8).
-static u8* FindMagicControl(u8* dlg)
+static u8* FindControlType(u8* dlg, int kind)
 {
     u8* list = dlg + 0xE4;
     u8* c;
     __asm {
         push edi
         mov edi, list
-        push 8
+        push kind
         mov eax, F_FINDCONTROL
         call eax
         mov c, eax
@@ -175,6 +182,8 @@ static u8* FindMagicControl(u8* dlg)
     }
     return c;
 }
+
+static u8* FindMagicControl(u8* dlg) { return FindControlType(dlg, 8); }
 
 static void LogControls(u8* dlg)
 {
@@ -221,10 +230,23 @@ static bool IsGameVtable(const void* p)
     return vt >= RDATA_LO && vt < RDATA_HI;
 }
 
-static u8* FindById(u8* dlg, int id)
+// The magic inventory panel (control type 9, vtable 0x9D511C) finds its cards as [[panel+4]+4]->vt[0x124](id)
+// (0x5F2470); the page label lives in that panel, so it is looked up the same way.
+static u8* PanelWindow(u8* dlg, bool log)
 {
-    u8* win = *(u8**)(dlg + 4);
-    if (!IsGameVtable(win)) return 0;
+    u8* inv = FindControlType(dlg, 9);
+    u8* parent = IsGameVtable(inv) ? *(u8**)(inv + 4) : 0;
+    u8* win = IsGameVtable(parent) ? *(u8**)(parent + 4) : 0;
+    if (log)
+        Log("magic tab %p: inventory panel %p (vtable %08lx), parent %p (vtable %08lx), window %p (vtable %08lx)", dlg,
+            inv, IsGameVtable(inv) ? *(DWORD*)inv : 0, parent, IsGameVtable(parent) ? *(DWORD*)parent : 0, win,
+            IsGameVtable(win) ? *(DWORD*)win : 0);
+    return IsGameVtable(win) ? win : 0;
+}
+
+static u8* FindById(u8* win, int id)
+{
+    if (!win) return 0;
     u8* c;
     __asm {
         mov ecx, win
@@ -276,23 +298,24 @@ static void LogRect(const char* what, u8* c)
 static void NativeLabels(u8* dlg)
 {
     if (!g_pagesOn || !g_showPage || *(int*)(dlg + 0x150) != 2) return;
-    u8* boosters = FindById(dlg, ID_BOOSTERS);
-    if (!boosters) return;                       // magic tab not built yet
-    u8* page = FindById(dlg, ID_PAGELABEL);
-    u8* hint = FindById(dlg, ID_PAGEHINT);
-    if (g_lblDlg != dlg) {
+    bool first = g_lblDlg != dlg;
+    u8* win = PanelWindow(dlg, first);
+    u8* boosters = FindById(win, ID_BOOSTERS);
+    u8* page = FindById(win, ID_PAGELABEL);
+    u8* hint = FindById(win, ID_PAGEHINT);
+    if (first) {
         g_lblDlg = dlg;
         g_lblCtrl = g_hintCtrl = 0;
-        Log("magic tab %p: window %p vtable %08lx", dlg, *(u8**)(dlg + 4), **(DWORD**)(dlg + 4));
         LogRect("Boosters label", boosters);
-        LogRect("school name", FindById(dlg, ID_SCHOOLNAME));
-        LogRect("booster 1", FindById(dlg, ID_BOOSTER0));
-        LogRect("booster 5", FindById(dlg, ID_BOOSTER4));
-        LogRect("centre spell", FindById(dlg, ID_CENTRESPELL));
+        LogRect("school name", FindById(win, ID_SCHOOLNAME));
+        LogRect("booster 1", FindById(win, ID_BOOSTER0));
+        LogRect("booster 5", FindById(win, ID_BOOSTER4));
+        LogRect("centre spell", FindById(win, ID_CENTRESPELL));
         LogRect("page label", page);
         LogRect("page hint", hint);
         LogRect("spell slots", FindMagicControl(dlg));
     }
+    if (!boosters) return;
     DWORD vt = *(DWORD*)boosters;
     if (page && *(DWORD*)page != vt) page = 0;   // only a text control of the same class as "Boosters"
     if (hint && *(DWORD*)hint != vt) hint = 0;
@@ -313,7 +336,7 @@ static void NativeLabels(u8* dlg)
     }
     int pad = (*(int*)G_PADUI1 && *(int*)G_PADUI2) ? 1 : 0;
     if (hint && (hint != g_hintCtrl || pad != g_hintPadShown)) {
-        if (SetGameText(hint, pad ? "D-pad: turn page" : "Arrow keys: turn page")) {
+        if (SetGameText(hint, pad ? "LT / RT: turn page" : "Arrow keys: turn page")) {
             g_hintCtrl = hint;
             g_hintPadShown = pad;
         }
@@ -382,12 +405,56 @@ extern "C" int __cdecl OnHeroKey(u8* dlg)
     return 0;
 }
 
+// Hero screen gamepad: the game gives LB and LT "previous screen", RB and RT "next screen" (0x61EEBF). With
+// [HeroScreenPad] TriggerPages the bumpers keep switching screens and the triggers get their own jobs: turn the
+// spell page on the magic tab, zoom the map (RT in, LT out) on the map tab, and on the other screens only what the
+// screen itself does with them (0x61F3A0). While the hotkey menu is open the game's own handling stays (LT adds
+// the selected card to the hotkey).
+static void CallScreenPad(u8* dlg, int idx)
+{
+    __asm {
+        push idx
+        mov eax, dlg
+        mov ecx, F_SCREENPAD
+        call ecx
+    }
+}
+
+static void MapZoom(u8* map, int zoomIn)
+{
+    float cur = *(float*)(map + 0x17C), lo = *(float*)(map + 0x180), hi = *(float*)(map + 0x184);
+    if (zoomIn ? !(cur < hi) : !(cur > lo)) return;
+    __asm {
+        pushad
+        mov ecx, map
+        mov esi, map
+        mov eax, F_MAPZOOMOUT
+        cmp zoomIn, 0
+        je zoom
+        mov eax, F_MAPZOOMIN
+    zoom:
+        call eax
+        popad
+    }
+}
+
 extern "C" int __cdecl OnHeroPad(u8* dlg, int idx)
 {
-    if (!g_pagesOn || *(int*)(dlg + 0x150) != 2) return 0;
+    if (!g_triggerPages) return 0;
     u8* hk = *(u8**)G_HOTKEYMENU;
     if (hk && *(int*)(hk + 0x190)) return 0;
-    return Flip(dlg, idx == 2 ? -1 : +1);
+    int dir = idx == PAD_LT ? -1 : +1;
+    if (*(int*)(dlg + 0x150) == 2) {
+        if (g_pagesOn) Flip(dlg, dir);
+        return 1;
+    }
+    u8* map = FindControlType(dlg, 0xB);            // CQuestsMapControl: only there on the map screen
+    if (map && *(DWORD*)map == VT_QUESTSMAP) {
+        MapZoom(map, dir > 0);
+        return 1;
+    }
+    CallScreenPad(dlg, idx);
+    return 1;
 }
 
 // CHeroDialog::WndProc, at the key-down branch: esi = dialog, ebp = 0
@@ -420,9 +487,9 @@ extern "C" __declspec(naked) void PadStub()
 {
     __asm {
         mov eax, [esp + 4]
-        cmp eax, 2
+        cmp eax, PAD_LT
         je check
-        cmp eax, 3
+        cmp eax, PAD_RT
         jne orig
     check:
         pushad
@@ -454,11 +521,27 @@ typedef void*(__fastcall* HeroDtorFn)(u8*, void*, int);
 static HeroWndProcFn g_heroWndProc;
 static HeroDtorFn g_heroDtor;
 
+static IDirect3DDevice9* g_dev;
+static void* g_hkPresent;
+static void CheckPresentHook()
+{
+    __try {
+        u8* r = *(u8**)0xAB4460;                 // renderer; [+0x7EC] = the device it presents with (0x7EADA9)
+        void* dev = r ? *(void**)(r + 0x7EC) : 0;
+        void* slot = dev ? (*(void***)dev)[17] : 0;
+        Log("present check: game device %p, hooked device %p, its Present %p, overlay Present %p", dev, g_dev, slot,
+            g_hkPresent);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("present check failed");
+    }
+}
+
 static int __fastcall HkHeroWndProc(u8* self, void*, int msg, int wp, int lp)
 {
     if (g_heroDlg != self) Log("hero screen open (%p)", self);
     g_heroDlg = self;
     g_heroSeen = GetTickCount();
+    if (g_heroDlg != self) CheckPresentHook();
     int r = g_heroWndProc(self, 0, msg, wp, lp);
     if (g_heroDlg == self) SafeNativeLabels(self);   // not after the message closed the screen
     return r;
@@ -489,7 +572,7 @@ static bool PatchJmp(DWORD at, void* to, const u8* expect, int len)
 
 static void InstallGameHooks()
 {
-    if (!g_pagesOn) return;
+    if (!g_pagesOn && !g_triggerPages) return;
     bool k = PatchJmp(HOOK_KEY, (void*)KeyStub, ORIG_KEY, sizeof ORIG_KEY);
     bool p = PatchJmp(HOOK_PAD, (void*)PadStub, ORIG_PAD, sizeof ORIG_PAD);
     Log("spell pages: %d pages, key hook %s, pad hook %s", g_pages, k ? "ok" : "FAILED (unknown exe)",
@@ -508,6 +591,7 @@ static void InstallGameHooks()
             Log("hero screen vtable not as expected: no page label or slide");
     }
     if (!k && !p) g_pagesOn = 0;
+    if (!p) g_triggerPages = 0;
 }
 
 // ---------------------------------------------------------------- drawing
@@ -908,6 +992,8 @@ static HRESULT STDMETHODCALLTYPE HkCreateDevice(IDirect3D9* d3d, UINT ad, D3DDEV
     if (SUCCEEDED(hr) && out && *out) {
         HookSlot(*out, 16, (void*)HkReset, (void**)&g_reset);
         HookSlot(*out, 17, (void*)HkPresent, (void**)&g_present);
+        g_dev = *out;
+        g_hkPresent = (void*)HkPresent;
         Log("device created %ux%u, overlay attached", pp ? pp->BackBufferWidth : 0, pp ? pp->BackBufferHeight : 0);
     }
     return hr;
